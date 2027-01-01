@@ -1,0 +1,32 @@
+import { clock } from './pcm.ts';
+import type { Qc, QcCheck } from './types.ts';
+/** What was measured in a finished file, by FFmpeg on a server or by the browser itself. */
+export interface Measured {
+  duration: number; expected: number | null; errors: number;
+  /** LUFS and dBTP. */ integrated: number; truePeak: number;
+  /** Length of runs stuck at the highest or lowest level, as FFmpeg's "flat factor". */ flat: number;
+  /** Stretches below -55 dB of at least 2.5 s. */ gaps: readonly (readonly [number, number])[];
+  /** Level of the last 0.4 s in dB with the channels added up, as loudness is, so that the two can be compared. */ endLevel: number;
+  warnings?: string[];
+}
+/** Technical checks. They find broken files, not bad music: a person still has to listen. */
+export function grade(m: Measured): Qc {
+  const checks: QcCheck[] = [], add = (id: string, label: string, status: QcCheck['status'], detail: string) => checks.push({ id, label, status, detail });
+  add('integrity', 'File integrity', m.errors ? 'warn' : 'pass', m.errors ? `${m.errors} decoding errors` : 'Decodes from start to end without errors');
+  if (m.expected) {
+    const off = Math.abs(m.duration - m.expected) / m.expected;
+    add('duration', 'Length', off < 0.08 ? 'pass' : off < 0.3 ? 'warn' : 'fail', `${m.duration.toFixed(1)} s, requested ${m.expected.toFixed(0)} s`);
+  } else add('duration', 'Length', m.duration >= 25 ? 'pass' : 'fail', `${m.duration.toFixed(1)} s`);
+  add('loudness', 'Loudness', !Number.isFinite(m.integrated) || m.integrated < -40 ? 'fail' : m.integrated < -24 || m.integrated > -7 ? 'warn' : 'pass', `${m.integrated} LUFS integrated`);
+  add('peak', 'True peak', m.truePeak > 1.5 ? 'warn' : 'pass', `${m.truePeak} dBTP`);
+  add('clipping', 'Clipping', m.flat > 20 ? 'fail' : m.flat > 3 ? 'warn' : 'pass', m.flat > 3 ? `Flattened peaks found (flat factor ${m.flat.toFixed(1)})` : 'No runs of flattened peaks');
+  const middle = m.gaps.filter(([s, e]) => s > 1 && e < m.duration - 1), silent = m.gaps.reduce((n, [s, e]) => n + e - s, 0);
+  add('silence', 'Silence', silent > m.duration * 0.5 ? 'fail' : middle.length ? 'warn' : 'pass', middle.length ? `Gap${middle.length > 1 ? 's' : ''} at ${middle.map(([s]) => clock(s)).join(', ')}` : 'No unexpected gaps');
+  const cut = m.endLevel > m.integrated - 3;
+  add('ending', 'Complete ending', cut ? 'warn' : 'pass', cut ? 'The track is still at full level when it stops. It may be cut off.' : 'Ends with a decay or fade');
+  add('instrumental', 'Instrumental only', 'unknown', 'Requested without lyrics, which ACE Music documents as instrumental. Not verified by ear: please listen for stray vocals.');
+  for (const w of m.warnings ?? []) add('ace', 'ACE Music note', 'warn', w);
+  return { verdict: worst(checks), checks, loudness: m.integrated, truePeak: m.truePeak, duration: m.duration };
+}
+export const unreadable = (why: string): Qc => ({ verdict: 'fail', checks: [{ id: 'integrity', label: 'File integrity', status: 'fail', detail: why }] });
+export const worst = (checks: QcCheck[]): Qc['verdict'] => (checks.some((c) => c.status === 'fail') ? 'fail' : checks.some((c) => c.status === 'warn') ? 'warn' : 'pass');

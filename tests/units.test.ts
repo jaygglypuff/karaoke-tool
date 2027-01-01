@@ -1,8 +1,8 @@
 import { expect, test } from 'vitest';
-import { nextStep, type Snapshot } from '../src/server/jobs/next-step.ts';
+import { nextStep, type Snapshot } from '../src/shared/next-step.ts';
 import { clearWinner, parseVideoTitle, rank } from '../src/server/services/discovery.ts';
 import { fromLines, fromTable, parseCsv, rightsBasis } from '../src/server/services/bulk.ts';
-import { aceCaption } from '../src/server/services/arrange.ts';
+import { aceCaption } from '../src/shared/arrange.ts';
 import { mergeLines, parseLyrics, splitLine, timingProblems, toLrc, toSrt, spreadWords } from '../src/shared/lyrics.ts';
 import { TEMPLATES, frameSize } from '../src/shared/design.ts';
 import { DesignSchema } from '../src/shared/schema.ts';
@@ -33,4 +33,9 @@ test('lyrics: reading, splitting, merging, export', () => {
   const l = line('one two three four', 10, 14), [a, b] = splitLine(l, 2)!; expect(a.text).toBe('one two'); expect(b.end).toBe(14); expect(a.end).toBeLessThanOrEqual(b.start!); expect(mergeLines(a, b).text).toBe('one two three four'); expect(toLrc([l])).toMatch(/\[00:10\.00\]/); expect(toSrt([l])).toContain('00:00:10,000 --> 00:00:14,000'); expect(timingProblems([l, line('later', 12, 20)], 15).length).toBeGreaterThan(0); expect(timingProblems([l], 15)).toEqual([]);
 });
 test('the caption sent to ACE always fits', () => { const c = aceCaption('x'.repeat(5000), 'vocals, drums'); expect(c.length).toBeLessThanOrEqual(2000); expect(c).toMatch(/Avoid: vocals, drums\.$/); });
+test('a screen stays until its last word is sung, and the next is there before it is needed', () => {
+  const song = (gap: number, n = 6) => Array.from({ length: n }, (_, i) => line(`l${i}`, 5 + i * (3.5 + gap), 5 + i * (3.5 + gap) + 3.5)), pairs = (gap: number) => { const p = paginate(song(gap), 2, 2); return p.slice(1).map((b, i) => ({ a: p[i], b, end: p[i].lines.at(-1)!.end!, start: b.lines[0].start! })); };
+  for (const gap of [0.3, 0.5, 1, 2.1, 2.3, 4]) for (const { a, b, end, start } of pairs(gap)) { expect(a.until - a.fadeOut, `leaves too early with ${gap} s`).toBeGreaterThanOrEqual(end - 1e-6); expect(b.from, `two screens at once with ${gap} s`).toBeGreaterThanOrEqual(a.until - 1e-6); expect(b.from + b.fadeIn, `arrives too late with ${gap} s`).toBeLessThanOrEqual(start + 1e-6); expect(b.from).toBeGreaterThanOrEqual(start - 2 - 1e-6); }
+  for (const gap of [0, 0.05, -1]) for (const { a, b, start } of pairs(gap)) { expect(a.until).toBeLessThanOrEqual(start + 1e-6); expect(b.from + b.fadeIn, `hidden too long with ${gap} s`).toBeLessThanOrEqual(start + 0.1 + 1e-6); } // no pause, or voices that overlap: the next words matter more
+});
 test('every template is a valid design, and pages keep lines together', () => { expect(TEMPLATES.length).toBeGreaterThanOrEqual(10); for (const t of TEMPLATES) expect(DesignSchema.safeParse(t.doc).error, t.name).toBeUndefined(); expect(frameSize('9:16', '4k')).toEqual([2160, 3840]); const ls = Array.from({ length: 5 }, (_, i) => line(`l${i}`, i * 4, i * 4 + 3)); expect(paginate(ls, 2, 1).flatMap((p) => p.lines.map((x: any) => x.text ?? x.line?.text))).toHaveLength(5); });

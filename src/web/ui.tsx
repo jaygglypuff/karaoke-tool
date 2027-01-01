@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, useSyncExternalStore, type ButtonHT
 import { Link } from 'react-router';
 import { LoaderCircle, Music, TriangleAlert, X } from 'lucide-react';
 import { NEEDS_YOU, STATUS_LABEL, STATUS_PROGRESS, type Status } from '../shared/types.ts';
-import { dismiss, useToasts } from './api.ts';
+import { dismiss, platform, toast, useToasts } from './api.ts';
 
 const mq = window.matchMedia('(max-width: 760px)');
 export const usePhone = () => useSyncExternalStore((f) => { mq.addEventListener('change', f); return () => mq.removeEventListener('change', f); }, () => mq.matches);
@@ -12,6 +12,11 @@ export function Button({ kind = 'plain', busy, icon, small, children, className 
   return <button type="button" {...p} disabled={p.disabled || busy} className={`btn ${kind} ${small ? 'small' : ''} ${!children ? 'icon-only' : ''} ${className}`}>{busy ? <LoaderCircle className="spin" size={16} /> : icon}{children}</button>;
 }
 export function LinkButton({ to, kind = 'plain', icon, small, children, state }: { to: string; kind?: string; icon?: ReactNode; small?: boolean; children: ReactNode; state?: unknown }) { return <Link to={to} state={state} className={`btn ${kind} ${small ? 'small' : ''}`}>{icon}{children}</Link>; }
+/** A download: a plain link on the web, a button where the page has to ask for the file to be saved. */
+export function Save({ path, className = 'btn plain', children }: { path: string; className?: string; children: ReactNode }) {
+  const [busy, setBusy] = useState(false); if (!platform.save) return <a className={className} href={path}>{children}</a>;
+  return <button type="button" className={className} disabled={busy} aria-busy={busy} onClick={async () => { setBusy(true); try { await platform.save!(path); } catch (e) { toast((e as Error).message, 'bad'); } setBusy(false); }}>{children}</button>;
+}
 export function Field({ label, hint, error, children }: { label: string; hint?: ReactNode; error?: string; children: (id: string) => ReactNode }) { const id = useId(); return <div className="field"><label htmlFor={id}>{label}</label>{children(id)}{error ? <p className="field-error">{error}</p> : hint ? <p className="hint">{hint}</p> : null}</div>; }
 export function Text({ label, hint, value, onChange, ...p }: { label: string; hint?: ReactNode; value: string; onChange: (v: string) => void } & Omit<React.InputHTMLAttributes<HTMLInputElement>, 'onChange' | 'value'>) { return <Field label={label} hint={hint}>{(id) => <input id={id} value={value} onChange={(e) => onChange(e.target.value)} {...p} />}</Field>; }
 export function Select({ label, value, onChange, options, hint }: { label: string; value: string; onChange: (v: string) => void; options: readonly (readonly [string, string])[]; hint?: ReactNode }) { return <Field label={label} hint={hint}>{(id) => <select id={id} value={value} onChange={(e) => onChange(e.target.value)}>{options.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>}</Field>; }
@@ -30,7 +35,7 @@ export const Toasts = () => <div className="toasts" aria-live="polite">{useToast
 
 /** The studio's signature: a title fills with colour, left to right, as its production moves on. */
 export function Wipe({ text, status, job, as: As = 'span' }: { text: string; status: Status; job?: { progress?: number | null } | null; as?: 'span' | 'h1' }) { const p = Math.min(1, STATUS_PROGRESS[status] + (status === 'rendering' || status === 'generating' ? 0.1 * (job?.progress ?? 0) : 0)); return <As className={`wipe ${status === 'failed' ? 'failed' : ''}`} style={{ '--p': `${Math.round(p * 100)}%` } as React.CSSProperties}>{text}</As>; }
-export function StatusTag({ status }: { status: Status }) { return <span className={`tag ${status === 'failed' ? 'bad' : status === 'completed' ? 'ok' : NEEDS_YOU.includes(status) ? 'you' : ['paused', 'cancelled', 'waiting'].includes(status) ? '' : 'busy'}`}>{STATUS_LABEL[status]}</span>; }
+export function StatusTag({ status }: { status: Status }) { return <span className={`tag ${status === 'failed' ? 'bad' : status === 'completed' ? 'ok' : NEEDS_YOU.includes(status) ? 'you' : ['paused', 'cancelled', 'waiting', 'elsewhere'].includes(status) ? '' : 'busy'}`}>{STATUS_LABEL[status]}</span>; }
 export const Art = ({ src, size = 44 }: { src?: string | null; size?: number }) => <span className="art" style={{ width: size, height: size }}>{src ? <img src={src} alt="" loading="lazy" referrerPolicy="no-referrer" /> : <Music size={size * 0.4} />}</span>;
 export const Bar = ({ value }: { value: number | null | undefined }) => <span className={`bar ${value == null ? 'unknown' : ''}`} role="progressbar" aria-valuenow={value == null ? undefined : Math.round(value * 100)}><i style={{ width: `${Math.round((value ?? 0.35) * 100)}%` }} /></span>;
 export const Empty = ({ title, children, action }: { title: string; children?: ReactNode; action?: ReactNode }) => <div className="empty"><h3>{title}</h3>{children && <p>{children}</p>}{action}</div>;

@@ -1,5 +1,5 @@
-import type { Line, TimingOrigin, Word } from '../../shared/types.ts';
-import { lineWeight, newId, parseLyrics, round, spreadWords } from '../../shared/lyrics.ts';
+import type { Line, TimingOrigin, Word } from './types.ts';
+import { lineWeight, newId, parseLyrics, round, spreadWords } from './lyrics.ts';
 import { CHROMA_FPS, type Features } from './dsp.ts';
 
 export interface Note { start: number; end: number }

@@ -1,5 +1,5 @@
-import type { Report, Section } from '../../shared/types.ts';
-import { RATE } from './media.ts';
+import type { Report, Section } from './types.ts';
+import { RATE } from './pcm.ts';
 
 // ---------- FFT ----------
 function makeFft(n: number) {

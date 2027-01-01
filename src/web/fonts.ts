@@ -1,0 +1,4 @@
+/** The interface typefaces, then the six families a video can use. Both versions of the studio load them from here. */
+import '@fontsource-variable/schibsted-grotesk'; import '@fontsource/spline-sans-mono/400.css';
+import '@fontsource/poppins/400.css'; import '@fontsource/poppins/600.css'; import '@fontsource/poppins/700.css'; import '@fontsource/playfair-display/400.css'; import '@fontsource/playfair-display/600.css'; import '@fontsource/playfair-display/700.css'; import '@fontsource/oswald/400.css'; import '@fontsource/oswald/600.css'; import '@fontsource/oswald/700.css'; import '@fontsource/nunito/400.css'; import '@fontsource/nunito/600.css'; import '@fontsource/nunito/700.css'; import '@fontsource/lora/400.css'; import '@fontsource/lora/600.css'; import '@fontsource/lora/700.css'; import '@fontsource/bebas-neue/400.css';
+import './styles.css';

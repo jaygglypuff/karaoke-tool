@@ -13,7 +13,7 @@ import { aceAccount, checkKey, recentTasks } from '../services/ace.ts';
 import { checkS3, openDrive } from '../services/cloud.ts';
 import { configured, PROVIDER_NAME } from '../services/connect.ts';
 import { draftMetadata, Metadata, metadataProblems } from '../services/publish.ts';
-import { STYLES } from '../services/arrange.ts';
+import { STYLES } from '../../shared/arrange.ts';
 import { attachSource } from '../jobs/handlers.ts';
 import { advance } from '../jobs/pipeline.ts';
 import { enqueue } from '../jobs/queue.ts';
@@ -57,7 +57,7 @@ export function studioRoutes(app: FastifyInstance) {
     };
   });
   app.get('/api/notifications', async (r) => ({ items: await q('SELECT * FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT 50', [r.user.id]), unread: (await one('SELECT count(*)::int n FROM notifications WHERE user_id=$1 AND read_at IS NULL', [r.user.id]))!.n }));
-  app.post('/api/notifications/read', async (r) => { await q('UPDATE notifications SET read_at=now() WHERE user_id=$1 AND read_at IS NULL', [r.user.id]); await emit(r.user.id, 'notifications'); return { ok: true }; });
+  app.post('/api/notifications/read', async (r) => { const { projectId } = z.object({ projectId: z.uuid().optional() }).parse(r.body ?? {}); await q('UPDATE notifications SET read_at=now() WHERE user_id=$1 AND read_at IS NULL AND ($2::uuid IS NULL OR project_id=$2)', [r.user.id, projectId ?? null]); await emit(r.user.id, 'notifications'); return { ok: true }; });
 
   // ---- bulk production ----
   app.post('/api/batches/parse', async (r) => {
@@ -68,7 +68,7 @@ export function studioRoutes(app: FastifyInstance) {
   });
   app.post('/api/batches', { bodyLimit: 30 * 1024 * 1024 }, async (r) => {
     const b = z.object({ name: z.string().trim().min(1, 'Name the batch.').max(120), rows: z.array(Row).max(1000), settings: SettingsSchema.default({}), auto: z.boolean().default(true), rights: RightsSchema.nullish(), design: DesignSchema.nullish(), start: z.boolean().default(true) }).parse(r.body), bad = b.rows.filter((x) => !x.title && !x.sourceUrl);
-    if (bad.length) throw new UserError(`${bad.length} rows have neither a title nor a link.`); const confirmed = !!b.rights; if (!confirmed && b.rows.some((x) => x.basis)) throw new UserError('Confirm your rights for the batch first.');
+    if (bad.length) throw new UserError(`${bad.length === 1 ? 'One row has' : `${bad.length} rows have`} neither a title nor a link.`); const confirmed = !!b.rights; if (!confirmed && b.rows.some((x) => x.basis)) throw new UserError('Confirm your rights for the batch first.');
     const batch = await insert('batches', { user_id: r.user.id, name: b.name, settings: { ...b.settings, auto: b.auto, rights: b.rights ?? null, design: b.design ?? null } }); const ids: string[] = [];
     for (const x of b.rows) { // each song is its own project, so one bad row cannot affect the rest
       const streaming = x.sourceUrl && STREAMING.test(new URL(x.sourceUrl).hostname), direct = x.sourceUrl && !streaming, t = x.title || (direct ? parseVideoTitle(decodeURIComponent(new URL(x.sourceUrl).pathname.split('/').pop() || 'Untitled').replace(/\.\w+$/, '').replace(/_/g, ' ')).title : 'Reading link…');

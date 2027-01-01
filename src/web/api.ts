@@ -2,26 +2,62 @@ import { useEffect, useSyncExternalStore } from 'react';
 import { QueryClient, useMutation, useQuery } from '@tanstack/react-query';
 
 export class ApiError extends Error { constructor(message: string, public status: number, public code?: string) { super(message); } }
-export const client = new QueryClient({ defaultOptions: { queries: { staleTime: 15_000, retry: (n, e) => n < 2 && !(e instanceof ApiError && e.status < 500), refetchOnWindowFocus: true } } });
+/** Nothing waits silently for a connection: on the web the user is told, and the artifact version needs none. */
+export const client = new QueryClient({ defaultOptions: { queries: { networkMode: 'always', staleTime: 15_000, retry: (n, e) => n < 2 && !(e instanceof ApiError && e.status < 500), refetchOnWindowFocus: true, refetchOnReconnect: true }, mutations: { networkMode: 'always' } } });
 
-async function read(r: Response) {
+export interface Change { t: string; id?: string }
+/** What the screens talk to. On the web that is the studio server; the artifact version answers the same calls inside the browser. */
+export interface Platform {
+  /** Everything happens in this browser: there is no server, no cloud storage and no publishing. */
+  local: boolean;
+  request(method: string, path: string, body?: unknown): Promise<any>;
+  upload(path: string, file: File, onProgress?: (p: number) => void, fields?: Record<string, string>): Promise<any>;
+  /** Reports every change; "hello" means some may have been missed. Returns how to stop. */
+  live(on: (m: Change) => void): () => void;
+  /** An address for an <audio>, <video> or <img> element. */
+  fileUrl(id: string): string;
+  /** Hands a file to the user where a plain link may not download. */
+  save?(path: string): Promise<void>;
+}
+async function read(r: Response, whoAmI = false) {
   const t = await r.text(); let j: any = null; try { j = JSON.parse(t); } catch { /* not JSON */ }
-  if (!r.ok) { if (r.status === 401 && !location.pathname.startsWith('/login')) void client.invalidateQueries({ queryKey: ['/api/me'] }); throw new ApiError(j?.error ?? 'The studio server is not answering.', r.status, j?.code); } return j ?? t;
+  // Signed out elsewhere: asking who is signed in leads to the sign-in page. That question itself must not ask again, or it never ends.
+  if (!r.ok) { if (r.status === 401 && !location.pathname.startsWith('/login') && !whoAmI) void client.invalidateQueries({ queryKey: ['/api/me'] }); throw new ApiError(j?.error ?? 'The studio server is not answering.', r.status, j?.code); } return j ?? t;
 }
 const offline = () => { throw new ApiError('You are offline, or the studio server cannot be reached.', 0, 'offline'); };
-export const get = (p: string) => fetch(p).then(read, offline);
-export const send = (method: string, p: string, body: unknown = {}) => fetch(p, { method, headers: body instanceof FormData ? {} : { 'content-type': 'application/json' }, body: body instanceof FormData ? body : JSON.stringify(body) }).then(read, offline);
-export const post = (p: string, b?: unknown) => send('POST', p, b), put = (p: string, b?: unknown) => send('PUT', p, b), patch = (p: string, b?: unknown) => send('PATCH', p, b), del = (p: string) => send('DELETE', p);
-
-/** Uploads with progress. fetch cannot report it, so this uses XMLHttpRequest. */
-export function upload(path: string, file: File, onProgress?: (p: number) => void, fields: Record<string, string> = {}): Promise<any> {
-  return new Promise((ok, no) => {
+const server: Platform = {
+  local: false, fileUrl: (id) => `/api/assets/${id}/file`,
+  request: (method, path, body) => fetch(path, method === 'GET' ? {} : { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}) }).then((r) => read(r, method === 'GET' && path === '/api/me'), offline),
+  /** fetch cannot report progress, so this uses XMLHttpRequest. */
+  upload: (path, file, onProgress, fields = {}) => new Promise((ok, no) => {
     const x = new XMLHttpRequest(), f = new FormData(); for (const [k, v] of Object.entries(fields)) f.append(k, v); f.append('file', file, file.name); x.open('POST', path);
     x.upload.onprogress = (e) => e.lengthComputable && onProgress?.(e.loaded / e.total); x.onerror = () => no(new ApiError('The upload was interrupted. Check your connection and try again.', 0));
     x.onload = () => { let j: any = null; try { j = JSON.parse(x.responseText); } catch { /* empty */ } x.status < 300 ? ok(j) : no(new ApiError(j?.error ?? 'The upload failed.', x.status, j?.code)); }; x.send(f);
-  });
-}
-export const useApi = <T = any>(path: string | null, opts: { refetchInterval?: number; keep?: boolean } = {}) => useQuery<T>({ queryKey: [path], queryFn: () => get(path!), enabled: !!path, refetchInterval: opts.refetchInterval, ...(opts.keep ? { placeholderData: (p: any) => p } : {}) });
+  }),
+  live(on) {
+    let first = true, es: EventSource, again: ReturnType<typeof setTimeout>, late: ReturnType<typeof setTimeout> | undefined, wait = 2000; const calm = () => { clearTimeout(late); late = undefined; };
+    const open = () => {
+      es = new EventSource('/api/events'); es.onopen = () => { wait = 2000; calm(); setReachable(true); }; es.onmessage = (e) => { const m = JSON.parse(e.data); if (m.t === 'hello' && first) { first = false; return; } on(m); };
+      // The browser connects again after a lost connection, but gives up after an error page, such as the one a host shows while the server restarts.
+      es.onerror = () => { late ??= setTimeout(() => setReachable(false), 3000); if (es.readyState !== EventSource.CLOSED) return; void client.invalidateQueries({ queryKey: ['/api/me'] }); again = setTimeout(open, wait); wait = Math.min(wait * 2, 30_000); };
+    }; open(); return () => { clearTimeout(again); calm(); es.close(); setReachable(true); };
+  },
+};
+export let platform = server;
+let reachable = true; const watching = new Set<() => void>(), setReachable = (v: boolean) => { if (v !== reachable) { reachable = v; watching.forEach((f) => f()); } };
+/** False while the studio server does not answer. The screens keep what they show and catch up by themselves afterwards. */
+export const useReachable = () => useSyncExternalStore((f) => { watching.add(f); return () => { watching.delete(f); }; }, () => reachable);
+/** Called once, before anything is drawn. */
+export const installPlatform = (p: Platform) => { platform = p; };
+export const get = (p: string) => platform.request('GET', p), send = (method: string, p: string, body?: unknown) => platform.request(method, p, body);
+export const post = (p: string, b?: unknown) => send('POST', p, b), put = (p: string, b?: unknown) => send('PUT', p, b), patch = (p: string, b?: unknown) => send('PATCH', p, b), del = (p: string) => send('DELETE', p);
+export const upload = (path: string, file: File, onProgress?: (p: number) => void, fields?: Record<string, string>) => platform.upload(path, file, onProgress, fields);
+/** What one piece of work is called. The artifact version makes single songs only, so it says so. */
+export const noun = () => (platform.local ? 'song' : 'project'), Noun = () => (platform.local ? 'Song' : 'Project');
+export const fileUrl = (id: string) => platform.fileUrl(id);
+/** Where a stored file can be downloaded. Use it with <Save>. */
+export const filePath = (id: string) => `/api/assets/${id}/file?download`;
+export const useApi = <T = any>(path: string | null, opts: { /** Milliseconds until the next look, or false for none. */ again?: (d?: T) => number | false; keep?: boolean } = {}) => useQuery<T>({ queryKey: [path], queryFn: () => get(path!), enabled: !!path, refetchInterval: opts.again && ((q) => opts.again!(q.state.data)), ...(opts.keep ? { placeholderData: (p: any) => p } : {}) });
 export const refresh = (...prefix: string[]) => client.invalidateQueries({ predicate: (q) => prefix.some((p) => String(q.queryKey[0]).startsWith(p)) });
 /** A button's action: reports errors as a toast and refreshes what changed. */
 export function useAct<A = void>(fn: (a: A) => Promise<any>, o: { done?: string | ((r: any) => string | void); refresh?: string[]; quiet?: boolean } = {}) {
@@ -35,15 +71,19 @@ export function toast(text: string, kind: Toast['kind'] = 'ok') { const t = { id
 export const dismiss = (id: number) => { list = list.filter((t) => t.id !== id); tell(); };
 export const useToasts = () => useSyncExternalStore((f) => { subs.add(f); return () => { subs.delete(f); }; }, () => list);
 
+/** Work that was typed or moved but not saved. It survives a look at another tab or song, and in the artifact version also a new version of the page. */
+export const drafts = new Map<string, unknown>();
+export function useDraft(key: string, unsaved: unknown) { useEffect(() => { if (unsaved === undefined) drafts.delete(key); else drafts.set(key, unsaved); }, [key, unsaved]); }
 /** Keeps every open device in step with the server. */
 export function useLive(on: boolean) {
   useEffect(() => {
-    if (!on) return; const es = new EventSource('/api/events'), due = new Set<string>(); let timer: ReturnType<typeof setTimeout> | null = null;
+    if (!on) return; const due = new Set<string>(); let timer: ReturnType<typeof setTimeout> | null = null;
     const flush = () => { timer = null; const t = new Set(due); due.clear(); if (t.has('hello')) return void client.invalidateQueries({ predicate: (q) => q.queryKey[0] !== '/api/me' && !String(q.queryKey[0]).startsWith('/api/discover') }); if (t.has('notifications')) void refresh('/api/notifications'); if (t.has('publications') || t.has('project')) void refresh('/api/publications'); const ids = [...t].filter((x) => x.startsWith('p:')).map((x) => x.slice(2)); if (t.has('project')) void client.invalidateQueries({ predicate: (q) => { const k = String(q.queryKey[0]), m = k.match(/^\/api\/projects\/([0-9a-f-]{36})/); return m ? ids.includes(m[1]) || t.has('all') : /^\/api\/(projects|dashboard|batches|assets|cloud-files)/.test(k); } }); };
-    let first = true; es.onmessage = (e) => { const m = JSON.parse(e.data); if (m.t === 'hello' && first) { first = false; return; } due.add(m.t); if (m.t === 'project') due.add(m.id ? `p:${m.id}` : 'all'); timer ??= setTimeout(flush, 350); }; return () => { es.close(); if (timer) clearTimeout(timer); };
+    const stop = platform.live((m) => { due.add(m.t); if (m.t === 'project') due.add(m.id ? `p:${m.id}` : 'all'); timer ??= setTimeout(flush, 350); }); return () => { stop(); if (timer) clearTimeout(timer); };
   }, [on]);
 }
-export const fileUrl = (id: string, download = false) => `/api/assets/${id}/file${download ? '?download' : ''}`;
+/** "1 song", "3 songs" */
+export const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 export const clock = (s?: number | null) => (s == null || !Number.isFinite(s) ? '–:––' : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`);
 export const clockMs = (s: number) => `${Math.floor(s / 60)}:${(s % 60).toFixed(2).padStart(5, '0')}`;
 export const bytes = (n: number) => (n > 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n > 1e6 ? `${(n / 1e6).toFixed(0)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`);

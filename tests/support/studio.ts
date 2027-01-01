@@ -31,10 +31,10 @@ export async function startStudio(extra: Record<string, string> = {}) {
   const dbUrl = Object.assign(new URL(ADMIN), { pathname: `/${name}` }).href, ace = await fakeAce(dir), net = await fakeServices(), kids = new Set<ChildProcess>(), out: string[] = [];
   const env = { PATH: process.env.PATH!, HOME: process.env.HOME!, NODE_ENV: 'test', DATABASE_URL: dbUrl, APP_SECRET: 'test-secret-test-secret-test-secret-1234', APP_URL: `http://127.0.0.1:${port}`, PORT: String(port), DATA_DIR: join(dir, 'data'), ACE_API_BASE_URL: ace.url, ACE_API_KEY: 'ace_test_key', FAKE_NET: net.url, GOOGLE_CLIENT_ID: 'gid', GOOGLE_CLIENT_SECRET: 'gsecret', ALLOW_PRIVATE_S3: 'true', WORKER_CPU: '2', RENDER_PROCESSES: '2', ...extra };
   const run = (entry: string) => { const k = spawn(process.execPath, ['--import', 'tsx', '--import', join(ROOT, 'tests/support/fake-net.ts'), join(ROOT, entry)], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] }); kids.add(k); k.on('exit', () => kids.delete(k)); for (const s of [k.stdout!, k.stderr!]) s.on('data', (d) => { out.push(String(d)); if (process.env.DEBUG) process.stderr.write(d); }); return k; };
-  run('src/server/main.ts'); const url = `http://127.0.0.1:${port}`; await until('the API', async () => (await fetch(`${url}/healthz`)).ok, 30).catch((e) => { throw new Error(`${e.message}\n${out.join('')}`); });
+  const url = `http://127.0.0.1:${port}`; let api: ChildProcess; const startApi = async () => { api = run('src/server/main.ts'); await until('the API', async () => (await fetch(`${url}/healthz`)).ok, 30).catch((e) => { throw new Error(`${e.message}\n${out.join('')}`); }); }; await startApi();
   const db = new pg.Pool({ connectionString: dbUrl }); db.on('error', () => {});
   return {
-    url, ace, net, db, dir, logs: () => out.join(''), startWorker: () => run('src/server/worker.ts'), client: () => new Client(url),
+    url, ace, net, db, dir, logs: () => out.join(''), startApi, killApi: () => new Promise<void>((r) => { api.on('exit', () => r()); api.kill('SIGKILL'); }), startWorker: () => run('src/server/worker.ts'), client: () => new Client(url),
     async stop() { await Promise.all([...kids].map((k) => new Promise<void>((r) => { k.on('exit', () => r()); k.kill('SIGKILL'); }))); ace.close(); net.close(); await db.end(); await admin.query(`DROP DATABASE ${name} WITH (FORCE)`); await admin.end(); rmSync(dir, { recursive: true, force: true }); },
   };
 }

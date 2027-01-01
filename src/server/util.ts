@@ -102,5 +102,4 @@ export async function fetchPublic(url: string, timeoutMs = 120000): Promise<Resp
   throw new UserError('That address redirects too many times.');
 }
 
-export const safeName = (s: string, max = 120) =>
-  s.normalize('NFC').replace(/[\\/:*?"<>|\x00-\x1f]/g, '').replace(/\s+/g, ' ').replace(/^[.\s]+|[.\s]+$/g, '').slice(0, max).trim() || 'Untitled';
+export { safeName } from '../shared/names.ts';

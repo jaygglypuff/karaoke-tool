@@ -9,13 +9,13 @@ import { Frame } from './auth.tsx';
 const NEXT = 'kcs_next';
 export const takeNext = () => { const n = sessionStorage.getItem(NEXT); if (n) sessionStorage.removeItem(NEXT); return n?.startsWith('/authorize?') ? n : null; };
 
-function CopyText({ text, label }: { text: string; label: string }) {
+export function CopyText({ text, label, long }: { text: string; label: string; long?: boolean }) {
   const [done, set] = useState(false);
-  return <div className="copy"><code>{text}</code><Button small icon={done ? <Tick size={14} /> : <Copy size={14} />} aria-label={`Copy ${label}`} onClick={() => navigator.clipboard.writeText(text).then(() => { set(true); setTimeout(() => set(false), 2000); }, () => toast('Select the text and copy it', 'bad'))}>{done ? 'Copied' : 'Copy'}</Button></div>;
+  return <div className={`copy ${long ? 'long' : ''}`}><code tabIndex={long ? 0 : undefined}>{text}</code><Button small icon={done ? <Tick size={14} /> : <Copy size={14} />} aria-label={`Copy ${label}`} onClick={() => navigator.clipboard.writeText(text).then(() => { set(true); setTimeout(() => set(false), 2000); }, () => toast('Select the text and copy it', 'bad'))}>{done ? 'Copied' : 'Copy'}</Button></div>;
 }
 export const AskClaude = ({ text }: { text: string }) => <><p className="dim">Paste this into a Claude chat:</p><CopyText text={text} label="the request" /></>;
 
-const Step = ({ n, children }: { n: number; children: ReactNode }) => <li><b className="step-n">{n}</b><div>{children}</div></li>;
+export const Step = ({ n, children }: { n: number; children: ReactNode }) => <li><b className="step-n">{n}</b><div>{children}</div></li>;
 export function ConnectClaude() {
   const st = useApi('/api/status').data, apps = useApi<any[]>('/api/apps').data, rm = useAct((id: string) => del(`/api/apps/${id}`), { refresh: ['/api/apps', '/api/status'], done: 'Disconnected' }); if (!st || !apps) return null;
   return <section className="panel step"><h2>Claude</h2><p>Claude makes your covers with your Claude and ACE Music plans, so there is no extra bill. Each cover uses ACE Music credits.</p>

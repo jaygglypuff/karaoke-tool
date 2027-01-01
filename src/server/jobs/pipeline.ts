@@ -2,10 +2,10 @@ import { one, q, tx, insert, update, type Row, type Tx } from '../db.ts';
 import { emit, notify, UserError } from '../util.ts';
 import { NEEDS_YOU, type Status } from '../../shared/types.ts';
 import { defaultDesign, type Design } from '../../shared/design.ts';
-import { aceCaption } from '../services/arrange.ts';
+import { aceCaption } from '../../shared/arrange.ts';
 import { aceAccount } from '../services/ace.ts';
 import { enqueue, PIPELINE } from './queue.ts';
-import { nextStep, type Snapshot } from './next-step.ts';
+import { nextStep, type Snapshot } from '../../shared/next-step.ts';
 
 export interface ProjectSettings { preference?: string; instruction?: string; melodyRole?: 'guide' | 'lead' | 'space'; referenceMode?: 'score' | 'audio'; lossless?: 'flac' | 'wav' | null; wantsVideo?: boolean; detailed?: boolean; sourceUrl?: string; sourceNote?: string; outputFolder?: string; skipIdentify?: boolean }
 

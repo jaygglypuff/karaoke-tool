@@ -17,18 +17,16 @@ function rgb(hex: string): [number, number, number] { const n = parseInt(hex.sli
 export const rgba = (hex: string, a: number) => `rgba(${rgb(hex).join(',')},${clamp(a).toFixed(3)})`;
 export const mix = (a: string, b: string, t: number) => { const x = rgb(a), y = rgb(b); return `#${x.map((v, i) => Math.round(v + (y[i] - v) * t).toString(16).padStart(2, '0')).join('')}`; };
 
-interface Page { lines: Line[]; from: number; until: number; gapBefore: number }
-/** Groups lines into screens. A long pause always starts a new one. */
+interface Page { lines: Line[]; from: number; until: number; /** Seconds to appear and to leave. */ fadeIn: number; fadeOut: number; gapBefore: number }
+/** Groups lines into screens. A long pause always starts a new one. A screen leaves after its last word, never during it, and the shorter the pause the quicker the change. */
 export function paginate(lines: Line[], per: number, lead: number): Page[] {
   const timed = lines.filter((l) => l.start !== null && l.end !== null).sort((a, b) => a.start! - b.start!), groups: Line[][] = [];
   for (const l of timed) { const g = groups.at(-1); if (g && g.length < per && l.start! - g.at(-1)!.end! < 6 && (g.length < 2 || l.section === g[0].section || per > 3)) g.push(l); else groups.push([l]); }
   const pages: Page[] = [];
   groups.forEach((g, i) => {
-    const prevEnd = groups[i - 1]?.at(-1)!.end ?? 0, start = g[0].start!, next = groups[i + 1]?.[0].start ?? Infinity;
-    const from = i ? Math.max(Math.min(prevEnd + 0.15, start), start - lead) : Math.max(0, start - lead);
-    pages.push({ lines: g, from, until: Math.min(g.at(-1)!.end! + 0.8, Math.max(g.at(-1)!.end!, next - lead)), gapBefore: start - prevEnd });
+    const last = g.at(-1)!, end = last.end!, start = g[0].start!, next = groups[i + 1]?.[0].start ?? Infinity, fadeOut = Math.min(0.3, Math.max(0.08, (next - end) * 0.4)), from = Math.max(start - lead, pages.at(-1)?.until ?? 0);
+    pages.push({ lines: g, from, until: Math.min(end + 0.8, Math.max(next - lead, Math.min(end + fadeOut, Math.max(next, last.start! + 0.2)))), fadeIn: Math.min(0.4, Math.max(0.1, start - from)), fadeOut, gapBefore: start - (groups[i - 1]?.at(-1)!.end ?? 0) });
   });
-  for (let i = 1; i < pages.length; i++) pages[i - 1].until = Math.min(pages[i - 1].until, Math.max(pages[i].from, pages[i - 1].lines.at(-1)!.start! + 0.2));
   return pages;
 }
 
@@ -120,7 +118,7 @@ export class KaraokeRenderer {
   private page(ctx: Ctx, s: number) {
     const d = this.show.design, i = this.pages.findIndex((p) => s >= p.from && s < p.until); if (i < 0) return;
     const p = this.pages[i], lead = d.type.lineSpacing - 1.22, gap = d.type.size * this.u * lead, hs = p.lines.map((l) => this.plate(ctx, l).inner), total = hs.reduce((a, b) => a + b, 0) + gap * (hs.length - 1);
-    const fade = d.transition === 'none' ? 1 : Math.min(ease((s - p.from) / 0.4), ease((p.until - s) / 0.3)), rise = d.transition === 'rise' ? (1 - ease((s - p.from) / 0.6)) * 26 * this.u : 0;
+    const fade = d.transition === 'none' ? 1 : Math.min(ease((s - p.from) / p.fadeIn), ease((p.until - s) / p.fadeOut)), rise = d.transition === 'rise' ? (1 - ease((s - p.from) / (p.fadeIn * 1.5))) * 26 * this.u : 0;
     let y = clamp(d.type.y * this.h - total / 2, this.h * 0.04, Math.max(this.h * 0.04, this.h * 0.96 - total)) + rise;
     if (d.countdown && p.gapBefore > 5) this.dots(ctx, p.lines[0].start! - s, y - 46 * this.u, fade);
     p.lines.forEach((l, k) => { const past = l.end! < s && p.lines.length > 1; this.put(ctx, l, y, s, fade * (past ? 0.55 : 1)); y += hs[k] + gap; });

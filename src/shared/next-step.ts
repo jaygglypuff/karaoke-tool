@@ -1,4 +1,4 @@
-import type { Status } from '../../shared/types.ts';
+import type { Status } from './types.ts';
 /** Everything the decision needs, and nothing else. */
 export interface Snapshot {
   paused: boolean; cancelled: boolean; auto: boolean;

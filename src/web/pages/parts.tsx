@@ -3,8 +3,8 @@ import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { Ellipsis, Star } from 'lucide-react';
 import { RIGHTS_BASIS, type Status } from '../../shared/types.ts';
-import { ago, clock, patch, post, useAct, fileUrl } from '../api.ts';
-import { Art, Bar, Check, Field, Select, StatusTag, Text, Wipe } from '../ui.tsx';
+import { ago, client, clock, patch, platform, post, useAct, useApi, fileUrl } from '../api.ts';
+import { Art, Bar, Button, Check, Field, Segmented, Select, StatusTag, Text, Toggle, Wipe } from '../ui.tsx';
 
 export interface Rights { basis: string; confirmed: boolean; note: string; credit: string }
 export const noRights: Rights = { basis: '', confirmed: false, note: '', credit: '' };
@@ -16,13 +16,15 @@ export function RightsForm({ value, onChange, plural }: { value: Rights; onChang
 }
 export const rightsReady = (r: Rights) => !!r.basis && r.confirmed;
 
+/** What deleting a song does, after "…are". */
+export const GONE = (account?: string) => (!platform.local ? 'removed from the studio. Copies in cloud storage stay.' : !account || account === 'off' ? 'removed from this browser. This cannot be undone.' : 'removed here and on your other devices. This cannot be undone.');
 const song = (p: any) => p.title ?? p.name;
 export function ProjectRow({ p, right }: { p: any; right?: ReactNode }) {
-  return <Link to={`/projects/${p.id}`} className="prow"><Art src={p.artwork_url} /><span className="prow-main"><Wipe text={song(p)} status={p.status as Status} job={p.job} /><span className="dim">{p.artist || 'Unknown artist'}{p.version && p.version !== 'studio' ? ` · ${p.version}` : ''}</span></span><span className="prow-state">{p.job?.status === 'running' ? <><span className="dim clip">{p.job.message ?? 'Working'}</span><Bar value={p.job.progress || null} /></> : <StatusTag status={p.status} />}</span>{right}</Link>;
+  return <Link to={`/projects/${p.id}`} className="prow"><Art src={p.artwork_url ?? (p.thumbnail_asset_id && fileUrl(p.thumbnail_asset_id))} /><span className="prow-main"><Wipe text={song(p)} status={p.status as Status} job={p.job} /><span className="dim">{p.artist || 'Unknown artist'}{p.version && p.version !== 'studio' ? ` · ${p.version}` : ''}</span></span><span className="prow-state">{p.job?.status === 'running' ? <><span className="dim clip">{p.job.message ?? 'Working'}</span><Bar value={p.job.progress || null} /></> : <StatusTag status={p.status} />}</span>{right}</Link>;
 }
 export function ProjectCard({ p, selected, onSelect }: { p: any; selected?: boolean; onSelect?: () => void }) {
   const fav = useAct(() => patch(`/api/projects/${p.id}`, { favorite: !p.favorite }));
-  return <article className={`pcard ${selected ? 'selected' : ''}`}><Link to={`/projects/${p.id}`} className="pcard-art">{p.thumbnail_asset_id ? <img src={fileUrl(p.thumbnail_asset_id)} alt="" loading="lazy" /> : p.artwork_url ? <img src={p.artwork_url} alt="" loading="lazy" referrerPolicy="no-referrer" /> : <span className="pcard-blank" />}</Link>
+  return <article className={`pcard ${selected ? 'selected' : ''}`}><div className="pcard-art">{p.thumbnail_asset_id ? <img src={fileUrl(p.thumbnail_asset_id)} alt="" loading="lazy" /> : p.artwork_url ? <img src={p.artwork_url} alt="" loading="lazy" referrerPolicy="no-referrer" /> : <span className="pcard-blank" />}</div>
     <div className="pcard-body"><Link to={`/projects/${p.id}`}><Wipe text={song(p)} status={p.status} job={p.job} /></Link><span className="dim clip">{p.artist || 'Unknown artist'}</span><div className="row between"><StatusTag status={p.status} /><span className="dim">{p.duration_sec ? clock(p.duration_sec) : ago(p.updated_at)}</span></div>{p.tags?.length > 0 && <div className="chips">{p.tags.map((t: string) => <span key={t} className="chip">{t}</span>)}</div>}</div>
     <button type="button" className={`fav ${p.favorite ? 'on' : ''}`} aria-pressed={p.favorite} aria-label="Favorite" onClick={() => fav.mutate()}><Star size={16} fill={p.favorite ? 'currentColor' : 'none'} /></button>{onSelect && <input type="checkbox" className="pick" checked={selected} onChange={onSelect} aria-label={`Select ${p.name}`} />}</article>;
 }
@@ -31,3 +33,18 @@ export function Menu({ items, label = 'More' }: { items: (false | { label: strin
 }
 export const useBulkAct = () => useAct((a: { ids: string[]; action: string }) => post('/api/projects/actions', a), { refresh: ['/api/projects', '/api/dashboard', '/api/batches'] });
 export function StyleField({ styles, value, onChange }: { styles?: string[]; value: string; onChange: (v: string) => void }) { return <Field label="Arrangement" hint="Leave empty and the studio chooses a direction that suits this song.">{(id) => <><input id={id} value={value} onChange={(e) => onChange(e.target.value)} placeholder="Chosen to suit the song" maxLength={300} /><div className="chips">{styles?.map((s) => <button type="button" key={s} className={`chip ${s === value ? 'on' : ''}`} onClick={() => onChange(s === value ? '' : s)}>{s}</button>)}</div></>}</Field>; }
+
+type Melody = 'guide' | 'lead' | 'space';
+const MELODY: [Melody, string][] = [['guide', 'Quiet guide'], ['lead', 'Played in full'], ['space', 'Left to the singer']];
+/** How a new cover is made. It starts from the defaults the user saved. */
+export interface Plan { style: string; melody: Melody; video: boolean; auto: boolean }
+export const usePlan = () => useState<Plan>(() => { const p = client.getQueryData<any>(['/api/me'])?.prefs ?? {}; return { style: p.arrangement ?? '', melody: p.melodyRole ?? 'guide', video: true, auto: false }; });
+export const planSettings = (p: Plan) => ({ wantsVideo: p.video, melodyRole: p.melody, ...(p.style ? { preference: p.style } : {}) });
+export function PlanForm({ value: v, onChange, alone }: { value: Plan; onChange: (p: Plan) => void; /** What "Run on its own" means here. */ alone: string }) {
+  return <section className="panel step"><h2>Cover</h2><StyleField styles={useApi('/api/status').data?.styles} value={v.style} onChange={(style) => onChange({ ...v, style })} /><div className="field"><span className="label">Melody</span><Segmented label="Melody" value={v.melody} onChange={(melody) => onChange({ ...v, melody })} options={MELODY} /></div><Toggle label="Make a karaoke video" hint="You add the lyrics later" checked={v.video} onChange={(video) => onChange({ ...v, video })} />
+    <div className="field"><span className="label">Pace</span><Segmented label="Pace" value={v.auto ? 'auto' : 'review'} onChange={(x) => onChange({ ...v, auto: x === 'auto' })} options={[['review', 'Stop for my approval'], ['auto', 'Run on its own']]} /><p className="hint">{v.auto ? alone : 'You read the arrangement before the cover is made, and listen before it goes further.'}</p></div></section>;
+}
+export function Defaults() {
+  const me = useApi('/api/me').data, st = useApi('/api/status').data, [style, setStyle] = useState<string | null>(null), save = useAct((prefs: object) => patch('/api/me', { prefs }), { refresh: ['/api/me'], done: 'Saved' }); if (!me || !st) return null; const P = me.prefs;
+  return <section className="panel step"><h2>Defaults for new covers</h2><StyleField styles={st.styles} value={style ?? P.arrangement ?? ''} onChange={setStyle} />{style !== null && style !== (P.arrangement ?? '') && <Button small onClick={() => save.mutate({ arrangement: style })}>Save arrangement</Button>}<div className="field"><span className="label">Melody</span><Segmented label="Melody" value={(P.melodyRole ?? 'guide') as Melody} onChange={(melodyRole) => save.mutate({ melodyRole })} options={MELODY} /></div><p className="hint">The default video design is chosen on the Templates page.</p></section>;
+}

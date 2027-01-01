@@ -18,7 +18,7 @@ export function Stage({ show, time, playing = true, width = 960 }: { show: Show;
   return <canvas ref={c} width={size[0]} height={size[1]} className="stage" style={{ aspectRatio: `${size[0]} / ${size[1]}` }} role="img" aria-label="Video preview" />;
 }
 /** A looping sample, for template cards. */
-export function Sample({ design, title = 'Your Song', artist = 'Your Artist', still }: { design: Design; title?: string; artist?: string; still?: boolean }) {
+export function Sample({ design, title = 'Your Song', artist = 'Your Artist', still, play, width = 480 }: { design: Design; title?: string; artist?: string; still?: boolean; /** Runs without being pointed at. */ play?: boolean; width?: number }) {
   const t0 = useRef(performance.now()), [hover, setHover] = useState(false), show = useMemo<Show>(() => ({ design: { ...design, intro: { ...design.intro, mode: 'none' }, outro: { ...design.outro, enabled: false }, fades: { audioIn: 0, audioOut: 0, videoIn: 0, videoOut: 0 } }, lines: sampleLines, duration: 9, title, artist, energy: [0.3, 0.6, 0.9, 0.5], chords: [{ start: 0, end: 3, chord: 'C' }, { start: 3, end: 6, chord: 'Am' }, { start: 6, end: 9, chord: 'F' }], beats: Array.from({ length: 18 }, (_, i) => i / 2) }), [design, title, artist]);
-  return <span className="sample" onPointerEnter={() => { t0.current = performance.now() - 1700; setHover(true); }} onPointerLeave={(e) => e.pointerType === 'mouse' && setHover(false)}><Stage show={show} width={480} time={() => (still || !hover ? 1.7 : ((performance.now() - t0.current) / 1000) % 9)} /></span>;
+  return <span className="sample" onPointerEnter={() => { t0.current = performance.now() - 1700; setHover(true); }} onPointerLeave={(e) => e.pointerType === 'mouse' && setHover(false)}><Stage show={show} width={width} time={() => (still || !(hover || play) ? 1.7 : ((performance.now() - t0.current) / 1000) % 9)} /></span>;
 }

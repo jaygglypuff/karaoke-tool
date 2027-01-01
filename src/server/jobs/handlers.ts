@@ -4,16 +4,20 @@ import { env } from '../env.ts';
 import { insert, one, q, update, type Row } from '../db.ts';
 import { FatalError, notify, safeName, usage } from '../util.ts';
 import { extOf, fetchTo, hashFile, removeObject, saveAsset, toLocal, withTemp } from '../services/storage.ts';
-import { decode, ffmpeg, identifyAudio, loudness, peaks, probe, qualityCheck } from '../services/media.ts';
-import { analyze } from '../services/dsp.ts';
+import { decode, ffmpeg, identifyAudio, loudness, probe, qualityCheck } from '../services/media.ts';
+import { analyze } from '../../shared/dsp.ts';
+import { peaks } from '../../shared/pcm.ts';
+import { coverName, karaokeName, videoTag, withoutExt } from '../../shared/names.ts';
+import { layout, type FileOf } from '../../shared/package.ts';
+import { worst } from '../../shared/quality.ts';
 import { clearWinner, resolveUrl, search, STREAMING, type Candidate, type Query } from '../services/discovery.ts';
 import { arrange } from '../services/arrange.ts';
 import { aceAccount, download, ensureUpload, runAce, type Capability } from '../services/ace.ts';
-import { midiNotes, synchronize, type Note } from '../services/sync.ts';
+import { midiNotes, synchronize, type Note } from '../../shared/sync.ts';
 import { cleanRender, loadShow, renderVideo, thumbnail } from '../services/render.ts';
 import { openDrive } from '../services/cloud.ts';
 import { uploadFacebook, uploadYouTube } from '../services/publish.ts';
-import { toLrc, toSrt, parseLyrics } from '../../shared/lyrics.ts';
+import { parseLyrics } from '../../shared/lyrics.ts';
 import type { ProjectSettings } from './pipeline.ts';
 
 import type { Report } from '../../shared/types.ts';
@@ -99,7 +103,7 @@ export const handlers: Record<string, Handler> = {
     const want = Math.min(360, Math.max(30, Math.round(src.duration_sec)));
     // No `lyrics` field: that is how the API defines an instrumental.
     const r = await ace(c, p, 'cover', cv.id, src, 'song_cover', { caption: cv.caption, reference_mode: cv.reference_mode, duration_sec: want, formats: lossless ? ['mp3', lossless] : ['mp3'] });
-    await c.say(0.9, 'Saving the instrumental'); const song = r.songs[0], base = coverName(await songOf(p), cv);
+    await c.say(0.9, 'Saving the instrumental'); const song = r.songs[0], base = coverName((await songOf(p)) as any, cv.version_no);
     await withTemp(async (dir) => {
       const keep = async (url: string, name: string) => {
         const f = join(dir, name); await download(url, f); const i = await probe(f), ext = /mp3/.test(i.format) ? '.mp3' : /wav/.test(i.format) ? '.wav' : '.flac';
@@ -140,7 +144,7 @@ export const handlers: Record<string, Handler> = {
     const p = await load(c), cv = (await one('SELECT * FROM covers WHERE id=$1', [c.job.payload.coverId]))!, asset = (await one('SELECT * FROM assets WHERE id=$1', [cv.mp3_asset_id]))!;
     const r = await ace(c, p, 'vocal_check', cv.id, asset, 'song_describe'), lines = parseLyrics(r.lyrics ?? '').length, qc = structuredClone(cv.qc), k = qc.checks.find((x: any) => x.id === 'instrumental');
     Object.assign(k, lines ? { status: 'fail', detail: `ACE Music heard ${lines} line${lines > 1 ? 's' : ''} of singing in this track.` } : { status: 'pass', detail: 'ACE Music found no sung words in this track.' });
-    qc.verdict = qc.checks.some((x: any) => x.status === 'fail') ? 'fail' : qc.checks.some((x: any) => x.status === 'warn') ? 'warn' : 'pass'; await update('covers', cv.id, { qc });
+    qc.verdict = worst(qc.checks); await update('covers', cv.id, { qc });
   },
 
   async cloud(c) {
@@ -167,7 +171,7 @@ export const handlers: Record<string, Handler> = {
         } catch (e) { await update('cloud_files', row.id, { status: 'failed', error: (e as Error).message }); throw e; }
       }
     });
-    await notify(p.user_id, 'upload_completed', `Saved to ${conn.label} · ${p.name}`, `${files.length} files confirmed.`, p.id);
+    await notify(p.user_id, 'upload_completed', `Saved to ${conn.label} · ${p.name}`, `${files.length} file${files.length === 1 ? '' : 's'} confirmed.`, p.id);
   },
 
   async publish(c) {
@@ -191,21 +195,19 @@ async function render(c: Ctx, preview: boolean) {
   await update('renders', rn.id, { status: 'rendering', error: null });
   const audio = (await one('SELECT * FROM assets WHERE id=$1', [cv.lossless_asset_id ?? cv.mp3_asset_id]))!;
   const { file, dir, total } = await renderVideo({ renderId: rn.id, userId: p.user_id, show, audio, preview, signal: c.signal, onProgress: async (n) => { await q('UPDATE renders SET progress=$2 WHERE id=$1', [rn.id, n]); await c.say(n, preview ? 'Rendering a short preview' : 'Rendering the video'); } });
-  const s = await songOf(p), base = safeName(`${s.artist ? `${s.artist} - ` : ''}${s.title} - Karaoke`), tag = preview ? ' preview' : ` ${rn.spec.resolution}${rn.spec.aspect === '16:9' ? '' : ` ${rn.spec.aspect.replace(':', 'x')}`}`;
+  const base = karaokeName((await songOf(p)) as any), tag = videoTag(rn.spec, preview);
   const v = await saveAsset({ userId: p.user_id, projectId: p.id, kind: preview ? 'preview' : 'video', file, filename: `${base}${tag}.mp4`, mime: 'video/mp4', duration: total, meta: { renderId: rn.id, coverId: cv.id } }); let th: Row | null = null;
   if (!preview) { const f = join(dir, 'thumb.jpg'); await thumbnail(p.user_id, show, f, dir); th = await saveAsset({ userId: p.user_id, projectId: p.id, kind: 'thumbnail', file: f, filename: `${base}.jpg`, mime: 'image/jpeg', meta: { renderId: rn.id } }); }
   const secs = (Date.now() - t0) / 1000; await update('renders', rn.id, { status: 'done', progress: 1, video_asset_id: v.id, thumbnail_asset_id: th?.id ?? null, render_seconds: secs, finished_at: new Date() });
   await usage(p.user_id, 'render_seconds', secs, 0, p.id); await cleanRender(rn.id);
 }
 
-/** Validates, stores and links a recording. Earlier covers stay as they are. */
-const coverName = (s: Row, cv: Row) => safeName(`${s.artist ? `${s.artist} - ` : ''}${s.title} - Instrumental Cover`) + (cv.version_no > 1 ? ` v${cv.version_no}` : '');
 /** An instrumental that Claude or the user hands in. It goes through the same checks as one ordered through the API. */
 async function importCover(c: Ctx, p: Row, cv: Row) {
   await c.say(0.1, 'Fetching the instrumental'); const src = (await one('SELECT duration_sec FROM assets WHERE id=$1', [cv.source_asset_id]))!, held = cv.import.assetId ? await one('SELECT * FROM assets WHERE id=$1', [cv.import.assetId]) : undefined;
   await withTemp(async (dir) => {
     const raw = held ? await toLocal(held, dir) : join(dir, 'in'); if (!held) { if (!cv.import.url) throw new FatalError('The file for this version is gone. Add it again.'); await fetchTo(cv.import.url, raw); }
-    const i = await identifyAudio(raw), base = coverName(await songOf(p), cv), mp3 = i.ext === '.mp3' ? raw : join(dir, 'out.mp3'); await c.say(0.5, 'Checking the instrumental');
+    const i = await identifyAudio(raw), base = coverName((await songOf(p)) as any, cv.version_no), mp3 = i.ext === '.mp3' ? raw : join(dir, 'out.mp3'); await c.say(0.5, 'Checking the instrumental');
     if (mp3 !== raw) await ffmpeg(['-loglevel', 'error', '-i', raw, '-vn', '-map_metadata', '-1', '-c:a', 'libmp3lame', '-b:a', '320k', mp3]);
     const save = (file: string, ext: string, mime: string) => saveAsset({ userId: p.user_id, projectId: p.id, kind: 'instrumental', file, filename: base + ext, mime, duration: i.duration, meta: { coverId: cv.id, version: cv.version_no } });
     const qc = await qualityCheck(raw, src.duration_sec), ma = await save(mp3, '.mp3', 'audio/mpeg'), ha = ['.wav', '.flac'].includes(i.ext) ? await save(raw, i.ext, i.mime) : null;
@@ -220,28 +222,21 @@ const dropLeftovers = async (p: Row, cv: Row) => drop(await q(`DELETE FROM asset
 /** The file as it was handed in is not needed once the version is stored. */
 const dropUpload = async (cv: Row) => { if (cv.import?.assetId) await drop(await q(`DELETE FROM assets WHERE id=$1 AND kind='import' RETURNING storage_key`, [cv.import.assetId])); };
 
+/** Validates, stores and links a recording. Earlier covers stay as they are. */
 export async function attachSource(p: Row, file: string, name: string): Promise<Row> {
-  const info = await identifyAudio(file), a = await saveAsset({ userId: p.user_id, projectId: p.id, kind: 'source', file, filename: safeName(name).replace(/\.[a-z0-9]{1,5}$/i, '') + info.ext, mime: info.mime, duration: info.duration, meta: { codec: info.codec, sampleRate: info.sampleRate, channels: info.channels, bitRate: info.bitRate } });
+  const info = await identifyAudio(file), a = await saveAsset({ userId: p.user_id, projectId: p.id, kind: 'source', file, filename: withoutExt(safeName(name)) + info.ext, mime: info.mime, duration: info.duration, meta: { codec: info.codec, sampleRate: info.sampleRate, channels: info.channels, bitRate: info.bitRate } });
   await q('UPDATE projects SET source_asset_id=$2, prompt_id=NULL, cover_id=NULL, updated_at=now() WHERE id=$1', [p.id, a.id]);
   return a;
 }
 
-export interface ProjectFile { path: string[]; mime: string; bytes: number; asset?: Row; text?: string }
-/** The folder layout used for cloud copies and ZIP downloads alike. */
+export type ProjectFile = FileOf<Row>;
+/** Everything that belongs to a finished song, as files. */
 export async function projectFiles(p: Row, outputs: string[]): Promise<ProjectFile[]> {
-  const s = (await songOf(p))!, cv = p.cover_id ? await one('SELECT * FROM covers WHERE id=$1', [p.cover_id]) : undefined, root = [safeName(s.artist || 'Unknown Artist'), safeName(s.title)], out: ProjectFile[] = [], ids: [string, string | null | undefined, string][] = [];
-  const rn = cv ? await one(`SELECT * FROM renders WHERE cover_id=$1 AND kind='full' AND status='done' ORDER BY created_at DESC LIMIT 1`, [cv.id]) : undefined;
-  ids.push(['original', p.source_asset_id, 'Original Audio'], ['instrumental', cv?.mp3_asset_id, 'Generated Instrumental'], ['instrumental', cv?.lossless_asset_id, 'Generated Instrumental'], ['video', rn?.video_asset_id, 'Karaoke Video'], ['thumbnail', rn?.thumbnail_asset_id, 'Thumbnail']);
-  for (const [k, id, folder] of ids) if (id && outputs.includes(k)) { const a = await one('SELECT * FROM assets WHERE id=$1', [id]); if (a) out.push({ path: [...root, folder, a.filename], mime: a.mime, bytes: Number(a.bytes), asset: a }); }
-  const text = (folder: string, name: string, body: string, mime = 'text/plain') => out.push({ path: [...root, folder, name], mime, bytes: Buffer.byteLength(body), text: body });
-  const ly = await one('SELECT * FROM lyrics WHERE project_id=$1', [p.id]), sy = cv ? await one('SELECT * FROM syncs WHERE cover_id=$1', [cv.id]) : undefined, t = safeName(s.title);
-  if (outputs.includes('lyrics')) { if (ly) text('Lyrics', `${t}.txt`, ly.body); if (sy) { text('Lyrics', `${t}.lrc`, toLrc(sy.lines, s as any, true)); text('Lyrics', `${t}.srt`, toSrt(sy.lines)); } }
-  if (outputs.includes('prompt')) { const pr = await q('SELECT * FROM prompts WHERE project_id=$1 ORDER BY created_at', [p.id]); if (pr.length) text('Prompts', 'Arrangements.txt', pr.map((x) => `${x.name}${x.id === cv?.prompt_id ? ' (used for this version)' : ''}\n${x.caption}\nAvoid: ${x.exclusions}\n`).join('\n')); }
-  if (outputs.includes('metadata')) {
-    const an = p.source_asset_id ? await one('SELECT report FROM analyses WHERE asset_id=$1', [p.source_asset_id]) : undefined, d = await one('SELECT doc FROM designs WHERE project_id=$1', [p.id]);
-    text('Metadata', 'song.json', JSON.stringify({ title: s.title, artist: s.artist, album: s.album, year: s.year, version: s.version, isrc: s.isrc, rights: p.rights, analysis: an?.report, quality: cv?.qc }, null, 2), 'application/json');
-    text('Project Files', 'project.json', JSON.stringify({ format: 'karaoke-cover-studio/1', name: p.name, settings: p.settings, cover: cv && { version: cv.version_no, caption: cv.caption, referenceMode: cv.reference_mode }, lyrics: ly?.body, sync: sy?.lines, design: d?.doc }, null, 2), 'application/json');
-  }
-  return out;
+  const asset = async (id?: string | null) => (id ? one('SELECT * FROM assets WHERE id=$1', [id]) : undefined), song = (await songOf(p)) as any, cv = p.cover_id ? await one('SELECT * FROM covers WHERE id=$1', [p.cover_id]) : undefined;
+  const rn = cv ? await one(`SELECT * FROM renders WHERE cover_id=$1 AND kind='full' AND status='done' ORDER BY created_at DESC LIMIT 1`, [cv.id]) : undefined, sy = cv ? await one('SELECT lines FROM syncs WHERE cover_id=$1', [cv.id]) : undefined;
+  return layout<Row & { filename: string; mime: string; bytes: string }>({
+    project: p as any, song, source: (await asset(p.source_asset_id)) as any, mp3: (await asset(cv?.mp3_asset_id)) as any, lossless: (await asset(cv?.lossless_asset_id)) as any, video: (await asset(rn?.video_asset_id)) as any, thumbnail: (await asset(rn?.thumbnail_asset_id)) as any, cover: cv as any,
+    lyrics: (await one('SELECT body FROM lyrics WHERE project_id=$1', [p.id])) as any, lines: sy?.lines, prompts: (await q('SELECT * FROM prompts WHERE project_id=$1 ORDER BY created_at', [p.id])) as any,
+    report: p.source_asset_id ? (await one('SELECT report FROM analyses WHERE asset_id=$1', [p.source_asset_id]))?.report : undefined, design: (await one('SELECT doc FROM designs WHERE project_id=$1', [p.id]))?.doc,
+  }, outputs);
 }
-
