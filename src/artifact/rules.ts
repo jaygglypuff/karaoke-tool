@@ -1,8 +1,10 @@
 /** What a change means for a song. These are the server's decisions (shared/next-step.ts), applied to one document instead of a database. */
 import { aceCaption } from '../shared/arrange.ts';
 import { defaultDesign, type Design } from '../shared/design.ts';
+import { timingProblems } from '../shared/lyrics.ts';
 import { nextStep, type Snapshot } from '../shared/next-step.ts';
 import { NEEDS_YOU, type Status } from '../shared/types.ts';
+import { ApiError } from '../web/api.ts';
 import { editLists, getLists, type Asset, type Cover, type Job, type Notice, type Prompt, type Render, type Song } from './store.ts';
 
 export const uid = () => crypto.randomUUID(), now = () => new Date().toISOString();
@@ -41,10 +43,10 @@ export function advance(s: Song, clear = false): Notice[] {
 }
 const SAY: Partial<Record<Status, string>> = { awaiting_source: 'Recording needed', awaiting_cover: 'Ready for ACE Music', awaiting_review: 'Instrumental ready: please listen', awaiting_lyrics: 'Lyrics needed', ready_to_render: 'Lyrics synchronized: ready to render', completed: 'Finished', failed: 'Something went wrong' };
 const notice = (kind: string, title: string, body: string | null, project_id: string | null): Notice => ({ id: uid(), kind, title, body, project_id, read_at: null, created_at: now() });
-/** Several songs that are ready share one line. */
+/** Several songs that are ready share one line. A notice is a courtesy: if it cannot be saved, what it is about still counts. */
 export async function announce(list: Notice[], ready = 0) {
   if (!list.length) return;
-  await editLists((l) => { for (const n of list) { if (n.kind === 'awaiting_cover' && ready > 1) { l.notices = l.notices.filter((x) => x.kind !== n.kind || x.read_at); l.notices.unshift(notice(n.kind, `${ready} songs are ready for ACE Music`, n.body, null)); } else l.notices.unshift(n); } l.notices = l.notices.slice(0, 50); });
+  await editLists((l) => { for (const n of list) { if (n.kind === 'awaiting_cover' && ready > 1) { l.notices = l.notices.filter((x) => x.kind !== n.kind || x.read_at); l.notices.unshift(notice(n.kind, `${ready} songs are ready for ACE Music`, n.body, null)); } else l.notices.unshift(n); } l.notices = l.notices.slice(0, 50); }, true).catch((e) => console.warn('A notice could not be saved', e));
 }
 
 export function enqueue(s: Song, type: Job['type'], payload: Job['payload'] = {}) {
@@ -67,4 +69,13 @@ export function onFailed(s: Song, j: Job, error: string) {
   }
 }
 /** Starts again from the stage that failed. Anything already finished is kept. */
-export function retry(s: Song) { for (const r of s.renders) if (r.status === 'failed') r.status = 'superseded'; }
+/** Starts a video if the song is ready for one. Otherwise it says what is missing. */
+export function startVideo(s: Song, kind: Render['kind']): string {
+  const c = coverOf(s), y = c && s.syncs[c.id], type = kind === 'full' ? 'render' : 'preview'; if (!y || !c.approved_at) throw new ApiError('Approve an instrumental and synchronize the lyrics first.', 400);
+  const bad = timingProblems(y.lines, c.duration_sec!); if (kind === 'full' && bad.length) throw new ApiError(`Fix the timing first: ${bad.join('; ')}.`, 400); if (s.jobs.some((j) => j.type === type && j.status !== 'failed')) throw new ApiError('A render is already running.', 409, 'busy');
+  s.jobs = s.jobs.filter((j) => j.type !== type); const r = newRender(s, kind); enqueue(s, type, { renderId: r.id }); return r.id;
+}
+export function retry(s: Song) {
+  const last = s.jobs.filter((j) => j.status === 'failed' && PIPELINE.includes(j.type)).at(-1); for (const r of s.renders) if (r.status === 'failed') r.status = 'superseded';
+  if (last?.type === 'render') try { startVideo(s, 'full'); } catch (e) { if (!(e instanceof ApiError)) throw e; } // the video was asked for, so it starts again even in a song that stops for approval
+}

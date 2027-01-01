@@ -4,7 +4,7 @@ import type { Features } from '../shared/dsp.ts';
 import { coverName, karaokeName, videoTag } from '../shared/names.ts';
 import { Final, Unreachable, type Engine } from './engine.ts';
 import { addPrompt, advance, announce, coverOf, now, onFailed, uid } from './rules.ts';
-import { allSongs, alone, dropFile, edit, expose, getFeatures, getFile, getLists, getSong, listen, mark, putFeatures, putFile, sweep, tell, type Asset, type Job, type Song } from './store.ts';
+import { allSongs, alone, dropFile, edit, expose, getFeatures, getFile, getLists, getSong, listen, mark, noRoom, putFeatures, putFile, sweep, tell, type Asset, type Job, type Song } from './store.ts';
 
 const TRIES = 3, WAITING = 'Waiting for your connection. If this stays here while you are online, reload the page.', VIDEO: Job['type'][] = ['render', 'preview'], OTHER: Job['type'][] = ['analyze', 'arrange', 'cover', 'sync'];
 const state = new Map<string, { progress: number; message: string }>(), active = new Map<string, { song: string; stop: AbortController }>(), notBefore = new Map<string, number>(), bells = new Set<() => void>();
@@ -23,25 +23,30 @@ listen((m) => {
 globalThis.addEventListener?.('online', () => { notBefore.clear(); for (const b of bells) b(); });
 const rest = () => new Promise<void>((r) => { const go = () => { clearTimeout(t); bells.delete(go); r(); }, t = setTimeout(go, 4000); bells.add(go); });
 const next = (types: Job['type'][]) => allSongs().filter((s) => !s.paused && !s.cancelled && !s.away?.length).flatMap((s) => s.jobs.filter((j) => j.status === 'queued' && types.includes(j.type) && (notBefore.get(j.id) ?? 0) <= Date.now()).map((j) => ({ s, j }))).sort((a, b) => b.s.priority - a.s.priority || a.s.position - b.s.position || a.j.created_at.localeCompare(b.j.created_at))[0];
+/** Saves how a step ended. If there is no room even for that, it says so and waits: a step must not look as if it ran for ever. */
+async function settle(song: string, job: string, fn: (s: Song, j: Job) => void) {
+  for (;;) try { await change(song, (s) => { const j = s.jobs.find((x) => x.id === job); if (!j) return false; fn(s, j); }); return; } catch (e) { if (!noRoom(e)) return; tell({ t: 'progress', id: song, job, progress: 0, message: (e as Error).message }); await rest(); }
+}
 
 export function startWorker(engine: Engine) {
   void alone('worker', async () => {
-    for (const s of allSongs()) if (s.jobs.some((j) => j.status === 'running')) await change(s.id, (x) => { for (const j of x.jobs.filter((y) => y.status === 'running')) if (j.attempts < TRIES) j.status = 'queued'; else onFailed(x, j, 'The page closed or ran out of memory while this was running.'); });
+    for (const s of allSongs()) for (const j of s.jobs) if (j.status === 'running') await settle(s.id, j.id, (x, y) => { if (y.attempts < TRIES) y.status = 'queued'; else onFailed(x, y, 'The page closed or ran out of memory while this was running.'); });
     void sweep().catch(() => {}); const lane = async (types: Job['type'][]) => { for (;;) { const n = next(types); if (n) await work(engine, n.s.id, n.j.id).catch((e) => { console.error('The queue could not go on', e); return rest(); }); else await rest(); } };
     await Promise.all([lane(VIDEO), lane(OTHER)]);
   });
 }
 async function work(engine: Engine, song: string, job: string) {
-  let j: Job | undefined; const s = await edit(song, (x) => { j = x.jobs.find((y) => y.id === job && y.status === 'queued'); if (!j || x.paused || x.cancelled) { j = undefined; return false; } j.status = 'running'; j.attempts++; const r = x.renders.find((y) => y.id === j!.payload.renderId); if (r) Object.assign(r, { status: 'rendering', error: null }); }).catch(() => null); if (!s || !j) return;
-  const stop = new AbortController(), made: string[] = []; active.set(job, { song, stop }); let last = 0;
-  const say = (progress: number, message: string) => { const old = state.get(job); state.set(job, { progress, message }); if (message !== old?.message || Date.now() - last > 500) { last = Date.now(); tell({ t: 'progress', id: song, job, progress, message }); } };
+  let last = 0; const say = (progress: number, message: string) => { const old = state.get(job); state.set(job, { progress, message }); if (message !== old?.message || Date.now() - last > 500) { last = Date.now(); tell({ t: 'progress', id: song, job, progress, message }); } };
+  let j: Job | undefined; const s = await edit(song, (x) => { j = x.jobs.find((y) => y.id === job && y.status === 'queued'); if (!j || x.paused || x.cancelled) { j = undefined; return false; } j.status = 'running'; j.attempts++; const r = x.renders.find((y) => y.id === j!.payload.renderId); if (r) Object.assign(r, { status: 'rendering', error: null }); }).catch((e) => { notBefore.set(job, Date.now() + 10_000); if (noRoom(e)) say(0, e.message); return null; }); if (!s || !j) return;
+  const stop = new AbortController(), made: string[] = []; active.set(job, { song, stop }); const undo = async () => { for (const id of made.splice(0)) await dropFile(id).catch(() => {}); };
   try {
     const apply = await handlers[j.type]({ engine, s, j, say, signal: stop.signal, keep: async (file, a) => { const x: Asset = { id: uid(), bytes: file.size, duration_sec: null, meta: {}, sha256: '', created_at: now(), ...a }; await putFile(x.id, file, x.mime); made.push(x.id); await expose([x.id]); return x; } });
     let kept = false; await change(song, (x) => { if (!x.jobs.some((y) => y.id === job)) return false; x.jobs = x.jobs.filter((y) => y.id !== job); apply(x); kept = true; }); if (kept) made.length = 0;
   } catch (e) {
-    if (!stop.signal.aborted && e instanceof Unreachable) { say(0, WAITING); notBefore.set(job, Date.now() + 10_000); await change(song, (x) => { const y = x.jobs.find((z) => z.id === job); if (!y) return false; y.status = 'queued'; y.attempts--; }).catch(() => {}); }
-    else if (!stop.signal.aborted) { const m = (e as Error)?.message || 'This step did not work.', give = e instanceof Final || j.attempts >= TRIES; console.warn(`${j.type} failed (${j.attempts} of ${TRIES}): ${m}`); if (!give) notBefore.set(job, Date.now() + 1500 * j.attempts); await change(song, (x) => { const y = x.jobs.find((z) => z.id === job); if (!y) return false; if (give) onFailed(x, y, m); else y.status = 'queued'; }).catch(() => {}); }
-  } finally { active.delete(job); if (state.get(job)?.message !== WAITING) state.delete(job); for (const id of made) await dropFile(id).catch(() => {}); }
+    await undo(); // first, because these files may be what takes up the room
+    if (!stop.signal.aborted && e instanceof Unreachable) { say(0, WAITING); notBefore.set(job, Date.now() + 10_000); await settle(song, job, (_, y) => { y.status = 'queued'; y.attempts--; }); }
+    else if (!stop.signal.aborted) { const m = (e as Error)?.message || 'This step did not work.', give = e instanceof Final || noRoom(e) || j.attempts >= TRIES; console.warn(`${j.type} failed (${j.attempts} of ${TRIES}): ${m}`); if (!give) notBefore.set(job, Date.now() + 1500 * j.attempts); await settle(song, job, (x, y) => { if (give) onFailed(x, y, m); else y.status = 'queued'; }); }
+  } finally { active.delete(job); if (state.get(job)?.message !== WAITING) state.delete(job); await undo(); }
 }
 
 interface Ctx { engine: Engine; s: Song; j: Job; signal: AbortSignal; say: (p: number, m: string) => void; keep: (f: Blob, a: Pick<Asset, 'kind' | 'filename' | 'mime'> & Partial<Asset>) => Promise<Asset> }

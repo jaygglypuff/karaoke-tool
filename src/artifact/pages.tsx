@@ -1,5 +1,5 @@
 /** The screens that only the artifact version has. Everything else is shared with the hosted version. */
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { CirclePlus, Download, FolderInput, Upload, X } from 'lucide-react';
 import { TEMPLATES } from '../shared/design.ts';
@@ -29,7 +29,7 @@ export function NewSong() {
   const set = (i: number, v: Partial<Item>) => setItems(items.map((x, k) => (k === i ? { ...x, ...v } : x)));
   async function go() {
     const ids: string[] = []; for (const [i, x] of items.entries()) { setAt(i); try { const { id } = await post('/api/projects', { song: { title: x.title.trim(), artist: x.artist.trim() }, auto: plan.auto, settings: planSettings(plan), rights }); ids.push(id); await upload(`/api/projects/${id}/source`, x.file); } catch (e) { toast(`${x.file.name}: ${(e as Error).message}`, 'bad'); } }
-    setAt(null); void refresh('/api/'); if (ids.length) nav(ids.length === 1 ? `/projects/${ids[0]}` : '/projects');
+    setAt(null); void refresh('/api/'); if (ids.length) { nav('/create', { replace: true }); /* these files are used up: Back must not offer them again */ nav(ids.length === 1 ? `/projects/${ids[0]}` : '/projects', { replace: true }); }
   }
   return <div className="narrow"><Head title={many ? `${items.length} new songs` : 'New song'} />
     <section className="panel step"><h2>{many ? 'Recordings' : 'Recording'}</h2>{items.length > 0 && <ul className="songs-in">{items.map((x, i) => <li key={`${x.file.name}${i}`}><div className="row between"><span className="dim clip">{x.file.name} · {bytes(x.file.size)}</span><Button small kind="quiet" icon={<X size={15} />} aria-label={`Remove ${x.file.name}`} onClick={() => setItems(items.filter((_, k) => k !== i))} /></div><div className="grid2"><Text label="Title" value={x.title} onChange={(title) => set(i, { title })} required /><Text label="Artist" value={x.artist} onChange={(artist) => set(i, { artist })} /></div></li>)}</ul>}
@@ -47,9 +47,9 @@ const ACCOUNT = {
   off: 'In this view nothing is kept in your Claude account, so a backup is the only second copy.',
 };
 export function Preferences() {
-  const d = useApi('/api/dashboard').data, st = useApi('/api/status').data, [room, setRoom] = useState<number | null>(null), [busy, setBusy] = useState(false); useEffect(() => { void navigator.storage?.estimate?.().then((e) => setRoom((e.quota ?? 0) - (e.usage ?? 0)), () => {}); }, [d]); if (!d || !st) return <Spinner />;
+  const d = useApi('/api/dashboard').data, st = useApi('/api/status').data, [busy, setBusy] = useState(false); if (!d || !st) return <Spinner />;
   return <div className="narrow"><Head title="Settings" />
-    <section className="panel step"><h2>Backup</h2><p>{d.total ? <><b>{bytes(d.storageBytes)}</b> of recordings and videos are kept in this browser{room ? <>, with room for about {bytes(room)} more</> : null}.</> : 'Your songs are kept in this browser.'} A browser can clear them, for example when the computer runs short of space. A backup brings everything back, here or on another device.</p><p>{ACCOUNT[st.account as keyof typeof ACCOUNT]}</p>
+    <section className="panel step"><h2>Backup</h2><p>{d.total ? <><b>{bytes(d.storageBytes)}</b> of recordings and videos are kept in this browser.</> : 'Your songs are kept in this browser.'} A browser can clear them, for example when the computer runs short of space. A backup brings everything back, here or on another device.</p><p>{ACCOUNT[st.account as keyof typeof ACCOUNT]}</p>
       <div><Save path="/api/backup.zip" className={`btn primary ${d.total ? '' : 'off'}`}><Download size={16} />Save a backup of every song</Save></div><Drop accept=".zip,application/zip" multiple onFiles={async (f) => { setBusy(true); for (const x of f) await bringBack(x); setBusy(false); }}><FolderInput size={22} /><b>{busy ? 'Opening the backup' : 'Open a backup'}</b><span className="dim">A ZIP saved here, or one song's ZIP</span></Drop></section>
     <Defaults />
     <section className="panel step"><h2>How this version works</h2><ul className="plain-list"><li>Your browser does the work, so keep this tab open while a song is being analyzed or a video is being made. If you close it, that step starts again when you come back.</li><li>ACE Music makes the instrumental on its own site, with your plan. You carry the two files across.</li><li>{st.writer ? 'Claude can write arrangements here, on your own Claude plan. It is asked only when you press the button.' : 'Arrangements are written by the built-in writer. Claude can write them too when this page is open on claude.ai and you are signed in.'}</li><li>Cloud storage, publishing and production without you watching need the hosted version of the studio.</li></ul></section></div>;

@@ -43,14 +43,18 @@ const connect = () => new Promise<IDBDatabase>((ok, no) => {
   const r = indexedDB.open('cover-studio', 1); r.onupgradeneeded = () => { for (const t of TABLES) r.result.createObjectStore(t, { keyPath: 'id' }); }; r.onerror = () => no(r.error); r.onblocked = () => no(new Error('blocked'));
   r.onsuccess = () => { r.result.onversionchange = () => r.result.close(); ok(r.result); };
 });
-const full = (e: unknown) => ((e as DOMException)?.name === 'QuotaExceededError' ? new ApiError('This browser has no room left for more files. Save a backup, then delete songs you have finished.', 507, 'full') : (e as Error) ?? new Error('The browser could not save this.'));
+const full = (e: unknown) => ((e as DOMException)?.name === 'QuotaExceededError' ? new ApiError('This browser has no room left for more files. Save a backup and delete songs you have finished, or free some space on this device.', 507, 'full') : (e as Error) ?? new Error('The browser could not save this.'));
+export const noRoom = (e: unknown) => (e as ApiError | undefined)?.code === 'full';
 async function run<T>(t: Table, mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>, again = true): Promise<T> {
   let x: IDBTransaction; try { x = db!.transaction(t, mode); } catch (e) { if (!again) throw e; db = await connect(); return run(t, mode, fn, false); } // the browser closed the connection, for example while the computer slept
   return new Promise<T>((ok, no) => { const r = fn(x.objectStore(t)); x.oncomplete = () => ok(r.result); x.onabort = () => no(full(x.error)); x.onerror = () => no(full(x.error ?? r.error)); });
 }
 const key = (t: Table, id: string) => `${t}/${id}`;
 const read = async <T>(t: Table, id: string): Promise<T | undefined> => (db ? run(t, 'readonly', (s) => s.get(id)) : structuredClone(memory.get(key(t, id))));
-const write = async (t: Table, v: { id: string }): Promise<void> => { if (db) await run(t, 'readwrite', (s) => s.put(v)); else memory.set(key(t, v.id), t === 'files' ? v : structuredClone(v)); };
+const write = async (t: Table, v: { id: string }): Promise<void> => {
+  if (!db) { memory.set(key(t, v.id), t === 'files' ? v : structuredClone(v)); return; }
+  try { await run(t, 'readwrite', (s) => s.put(v)); } catch (e) { if (noRoom(e)) await erase(t, '-').catch(() => {}); throw e; } // Chrome goes on counting a refused file until the next change that works, and with no room left only a deletion works
+};
 const erase = async (t: Table, id: string): Promise<void> => { if (db) await run(t, 'readwrite', (s) => s.delete(id)); else memory.delete(key(t, id)); };
 const everything = async <T>(t: Table): Promise<T[]> => (db ? run(t, 'readonly', (s) => s.getAll()) : [...memory].filter(([k]) => k.startsWith(`${t}/`)).map(([, v]) => structuredClone(v)));
 
@@ -84,9 +88,17 @@ export async function dropSong(id: string) {
   const s = await alone(`song/${id}`, async () => { const x = await read<Song>('songs', id); if (x) await erase('songs', id); songs.delete(id); return x; }); if (!s) return;
   for (const a of Object.keys(s.assets)) await dropFile(a); tell({ t: 'project', id });
 }
-export async function editLists(fn: (l: Lists) => void): Promise<Lists> {
-  return alone('lists', async () => { const l = { ...structuredClone(EMPTY), ...(await read<Lists & { id: string }>('lists', 'all')) }; fn(l); await write('lists', { ...l, id: 'all' } as Lists & { id: string }); lists = l; tell({ t: 'lists' }); return l; });
+/** What counts although there was no room to save it. It is saved together with the next change that fits. */
+let owed: ((l: Lists) => void)[] = [];
+const readLists = async () => { const l: Lists = { ...structuredClone(EMPTY), ...(await read<Lists & { id: string }>('lists', 'all')) }; for (const f of owed) f(l); return l; };
+/** With `must`, the change counts even if there is no room to save it now. */
+export async function editLists(fn: (l: Lists) => void, must = false): Promise<Lists> {
+  return alone('lists', async () => {
+    const l = await readLists(); fn(l); try { await write('lists', { ...l, id: 'all' } as Lists & { id: string }); owed = []; } catch (e) { if (!must || !noRoom(e)) throw e; owed.push(fn); } lists = l; tell({ t: 'lists' }); return l;
+  });
 }
+/** Deleting has to work above all when there is no room left. Then the files go first, and the note about it is saved when it fits. */
+export async function clear(note: (l: Lists) => void, drop: () => Promise<void>) { try { await editLists(note); } catch (e) { if (!noRoom(e)) throw e; await drop(); await editLists(note, true); } await drop(); }
 
 // ---- files. A file is saved before the song that names it, so a song never points to nothing. ----
 const urls = new Map<string, string>(); let present = new Set<string>();
@@ -109,14 +121,17 @@ export const getFeatures = (id: string) => read<Features>('features', id);
 
 export async function open(): Promise<void> {
   try { db = await connect(); } catch { db = null; }
-  for (const s of await everything<Song>('songs')) songs.set(s.id, s); lists = { ...structuredClone(EMPTY), ...(await read<Lists>('lists', 'all')) }; await count();
+  for (const s of await everything<Song>('songs')) songs.set(s.id, s); lists = await readLists(); await count();
   if (channel) channel.onmessage = async ({ data: m }: MessageEvent<Message>) => {
-    if (m.t === 'project') { const s = await read<Song>('songs', m.id); if (s) songs.set(m.id, s); else songs.delete(m.id); } else if (m.t === 'lists') lists = { ...structuredClone(EMPTY), ...(await read<Lists>('lists', 'all')) };
+    if (m.t === 'project') { const s = await read<Song>('songs', m.id); if (s) songs.set(m.id, s); else songs.delete(m.id); } else if (m.t === 'lists') lists = await readLists();
     if (m.t !== 'progress') await count(); tell(m, false);
   };
 }
+const named = () => new Set([...allSongs().flatMap((s) => Object.keys(s.assets)), ...lists.media.map((a) => a.id)]);
+/** Files saved for something that then could not be saved itself. */
+export async function takeBack(ids: string[]) { const used = named(); for (const id of ids) if (!used.has(id)) await dropFile(id).catch(() => {}); }
 /** Files nobody points to any more, left by a page that closed half-way. Recent ones may belong to an upload in another tab. */
 export async function sweep() {
-  const used = new Set([...allSongs().flatMap((s) => Object.keys(s.assets)), ...lists.media.map((a) => a.id)]), ids = [...present];
+  const used = named(), ids = [...present];
   for (const id of ids) if (!used.has(id)) { const f = await read<FileRow>('files', id); if (f && Date.now() - f.at > 86_400_000) await dropFile(id); }
 }

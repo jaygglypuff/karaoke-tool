@@ -5,7 +5,7 @@ import { layout } from '../shared/package.ts';
 import { DesignSchema, LinesSchema, RightsSchema, SettingsSchema } from '../shared/schema.ts';
 import { STATUSES } from '../shared/types.ts';
 import { advance, coverOf, designOf, rendersOf } from './rules.ts';
-import { addSong, edit, editLists, expose, getFile, getLists, getSong, putFile, type Asset, type Song } from './store.ts';
+import { addSong, edit, editLists, expose, getFile, getLists, getSong, putFile, takeBack, type Asset, type Song } from './store.ts';
 import { unzip, zip, type Entry } from './zip.ts';
 
 const id = z.uuid(), s = z.string(), n = z.number(), b = z.boolean(), num = n.nullable();
@@ -50,9 +50,11 @@ export async function restore(file: Blob): Promise<{ added: string[]; kept: numb
     const doc = await all.get(name)!().then((x) => x.text()).then(JSON.parse).catch(() => null), r = Restore.safeParse(doc?.restore); if (!r.success) continue; seen++; const { song, media, files } = r.data, root = name.slice(0, -'Project Files/project.json'.length);
     const find = (p: string) => all.get(p.normalize('NFC')) ?? all.get(root + p.normalize('NFC').split('/').slice(3).join('/')), here = new Set(Object.keys(files).filter((x) => find(files[x]))), old = getSong(song.id); // folders may have been moved when the ZIP was unpacked and packed again
     if (old && !old.away?.length) { kept++; continue; }
-    const keep = only(song, (x) => here.has(x)), want = [...Object.values(keep.assets), ...media.filter((a) => here.has(a.id) && !getLists().media.some((m) => m.id === a.id))]; for (const a of want) { const f = await find(files[a.id])!(); await putFile(a.id, f, a.mime); } await expose(want.map((a) => a.id));
-    const back = media.filter((a) => here.has(a.id)); if (back.length) await editLists((l) => { for (const a of back) if (!l.media.some((m) => m.id === a.id)) l.media.push(a); });
-    if (old) await edit(song.id, (x) => { for (const a of Object.values(keep.assets)) x.assets[a.id] = a; x.away = (x.away ?? []).filter((a) => !here.has(a)); if (!x.away.length) delete x.away; Object.assign(x.analyses, keep.analyses); x.renders = [...keep.renders.filter((r) => !x.renders.some((y) => y.id === r.id)), ...x.renders]; advance(x); }); else { keep.restored = Date.now(); advance(keep); await addSong(keep); } added.push(song.id);
+    const keep = only(song, (x) => here.has(x)), want = [...Object.values(keep.assets), ...media.filter((a) => here.has(a.id) && !getLists().media.some((m) => m.id === a.id))]; try {
+      for (const a of want) { const f = await find(files[a.id])!(); await putFile(a.id, f, a.mime); } await expose(want.map((a) => a.id));
+      const back = media.filter((a) => here.has(a.id)); if (back.length) await editLists((l) => { for (const a of back) if (!l.media.some((m) => m.id === a.id)) l.media.push(a); });
+      if (old) await edit(song.id, (x) => { for (const a of Object.values(keep.assets)) x.assets[a.id] = a; x.away = (x.away ?? []).filter((a) => !here.has(a)); if (!x.away.length) delete x.away; Object.assign(x.analyses, keep.analyses); x.renders = [...keep.renders.filter((r) => !x.renders.some((y) => y.id === r.id)), ...x.renders]; advance(x); }); else { keep.restored = Date.now(); advance(keep); await addSong(keep); } added.push(song.id);
+    } catch (e) { await takeBack(want.map((a) => a.id)); throw e; }
   }
   if (!seen) throw new ApiError('There is no song in this file that can be opened again. Choose a ZIP that you saved from this studio.', 400, 'invalid'); return { added, kept };
 }

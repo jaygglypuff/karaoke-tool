@@ -22,7 +22,7 @@ export function Create() {
   async function go() {
     if (!song) return; setSending(0); try {
       const { id } = await post('/api/projects', { song, confirmed: true, auto: plan.auto, settings: planSettings(plan), rights: rightsReady(rights) ? rights : null, ...(open ? { sourceUrl: open.url } : direct ? { sourceUrl: direct } : {}) });
-      if (file) { try { await upload(`/api/projects/${id}/source`, file, setSending); } catch (e) { toast(`${(e as Error).message} You can add the recording again here.`, 'bad'); } } nav(`/projects/${id}`);
+      if (file) { try { await upload(`/api/projects/${id}/source`, file, setSending); } catch (e) { toast(`${(e as Error).message} You can add the recording again here.`, 'bad'); } } nav(`/projects/${id}`, { replace: true }); // Back must not offer the same song again
     } catch (e) { toast((e as Error).message, 'bad'); setSending(null); }
   }
   const pick = (c: any) => { setSong({ ...toSong(c), ...(found?.url ? { sourceUrl: found.url, sourcePlatform: found.platform } : {}) }); setTyped(false); };

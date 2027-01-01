@@ -8,7 +8,7 @@
 import { SongSchema } from './backup.ts';
 import { account, type Db, type Doc } from './claude.ts';
 import { advance } from './rules.ts';
-import { allSongs, alone, dropSong, editLists, getLists, getSong, has, listen, receive, textOf, type Song, type Text } from './store.ts';
+import { allSongs, alone, clear, dropSong, editLists, getLists, getSong, has, listen, receive, textOf, type Song, type Text } from './store.ts';
 
 const LIMIT = 240_000, size = (x: unknown) => new TextEncoder().encode(JSON.stringify(x)).length;
 /** A document may hold 256 KB. A song with very many versions leaves out the ones that are not in use; merging keeps them where they are. */
@@ -31,7 +31,7 @@ function parse(id: string, song: unknown, changed: number): Text | null {
 }
 
 const NEVER = ['revoked', 'not_granted', 'capability_disabled', 'capability_removed'];
-const say = async (state: 'on' | 'waiting' | 'full' | 'off') => { if (getLists().account !== state) await editLists((l) => { l.account = state; }); };
+const say = async (state: 'on' | 'waiting' | 'full' | 'off') => { if (getLists().account !== state) await editLists((l) => { l.account = state; }, true); };
 /** One tab keeps both sides equal. `pause` is how long a song has to be left alone before it is saved, so that a row of edits is one write. */
 export function startAccount(pause = 3000) {
   void account().then((a) => (a ? alone('account', () => keep(a.db, a.home, pause)) : say('off'))).catch((e) => console.error('The copy in the account stopped', e));
@@ -49,9 +49,11 @@ async function keep(db: Db, home: string, pause: number) {
     for (const d of all) {
       const b = d.data() as { v?: number; changed?: number; gone?: boolean; song?: unknown } | undefined; if (b?.v !== 1 || typeof b.changed !== 'number') { skip.add(d.id); continue; } // written by a newer version of this page
       const at = b.changed, old = seen.get(d.id); if (old?.changed === at && old.gone === !!b.gone) continue; seen.set(d.id, { changed: at, gone: !!b.gone }); const mine = getSong(d.id);
-      if (b.gone) { if (mine && Math.max(mine.changed, mine.restored ?? 0) < at) { await editLists((l) => { l.gone[d.id] = at; l.notices = l.notices.filter((n) => n.project_id !== d.id); }); await dropSong(d.id); } continue; }
-      if (mine ? mine.changed >= at : dead(d.id) >= at) continue; const text = parse(d.id, b.song, at); if (!text) continue;
-      await receive(d.id, (now) => { if (now ? now.changed >= at : dead(d.id) >= at) return null; const s = merge(now, text, at, has); advance(s); return s; });
+      try {
+        if (b.gone) { if (mine && Math.max(mine.changed, mine.restored ?? 0) < at) { await clear((l) => { l.gone[d.id] = at; l.notices = l.notices.filter((n) => n.project_id !== d.id); }, () => dropSong(d.id)); } continue; }
+        if (mine ? mine.changed >= at : dead(d.id) >= at) continue; const text = parse(d.id, b.song, at); if (!text) continue;
+        await receive(d.id, (now) => { if (now ? now.changed >= at : dead(d.id) >= at) return null; const s = merge(now, text, at, has); advance(s); return s; });
+      } catch (e) { seen.delete(d.id); throw e; } // for example no room here: it is taken later
     }
   }
   /** The next song whose text here is newer than in the account. */
@@ -73,7 +75,7 @@ async function keep(db: Db, home: string, pause: number) {
     }
   }
   while (!over) {
-    if (docs) { const d = docs; docs = null; await take(d); sure = true; continue; } const now = Date.now(), n = sure && now >= until ? next() : null;
+    if (docs) { const d: Doc[] = docs; docs = null; try { await take(d); sure = true; } catch (e) { console.warn('Songs from the account have to wait', e); docs ??= d; await rest(10_000); } continue; } const now = Date.now(), n = sure && now >= until ? next() : null;
     if (n && n !== 'soon') { await give(n); continue; } if (sure && now >= until) await say(skip.size && [...skip].some((id) => getSong(id)) ? 'waiting' : 'on'); else if (!sure && now - since > 30_000) await say('waiting');
     await rest(n === 'soon' ? Math.max(50, pause / 3) : now < until ? until - now : sure ? 60_000 : 10_000);
   }

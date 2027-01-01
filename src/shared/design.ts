@@ -34,6 +34,11 @@ export function withPatch(d: Design, p: Patch): Design {
   for (const [k, v] of Object.entries(p)) if (v !== undefined) o[k] = v && typeof v === 'object' && !Array.isArray(v) ? { ...o[k], ...v } : v;
   return o;
 }
+/** A design without the files that are not there any more. A deleted background must not keep the rest of the design from being saved. */
+export function onlyWith(files: string[], d: Design): Design {
+  const keep = (id: string | null) => (id && files.includes(id) ? id : null);
+  return withPatch(d, { background: { assetId: keep(d.background.assetId) }, brand: { logoAssetId: keep(d.brand.logoAssetId) } });
+}
 export const TEMPLATES: { id: string; name: string; note: string; doc: Design }[] = ([
   ['minimal', 'Minimalist', 'Plain ground, large type, nothing else', {}],
   ['elegant', 'Elegant dark', 'Slow light over deep charcoal', { background: { kind: 'scene', scene: 'velvet', colors: ['#0e0f12', '#23262d', '#6d5a3c'] }, type: { family: 'Playfair Display', weight: 600, size: 76, sungColor: '#e9c27c' }, transition: 'rise' }],

@@ -2,7 +2,7 @@
 import { z, ZodError } from 'zod';
 import { ApiError, refresh, toast, type Platform } from '../web/api.ts';
 import { aceCaption, arrangeByRule, STYLES, type ArrangeInput } from '../shared/arrange.ts';
-import { TEMPLATES } from '../shared/design.ts';
+import { onlyWith, TEMPLATES } from '../shared/design.ts';
 import { parseLyrics, timingProblems, toLrc, toSrt } from '../shared/lyrics.ts';
 import { safeName, withoutExt } from '../shared/names.ts';
 import { lengthProblem } from '../shared/pcm.ts';
@@ -12,8 +12,8 @@ import { pack, restore } from './backup.ts';
 import { canWrite, hosted, save, write } from './claude.ts';
 import { Final, type Engine } from './engine.ts';
 import { change, progressOf } from './jobs.ts';
-import { addCover, addPrompt, advance, announce, coverOf, designOf, enqueue, newRender, newSong, now, retry, title, uid } from './rules.ts';
-import { addSong, allSongs, dropFile, dropSong, edit, editLists, expose, fileUrl, getFile, getLists, getSong, has, lasting, listen, mark, missing, putFile, type Asset, type Job, type Song } from './store.ts';
+import { addCover, addPrompt, advance, announce, coverOf, designOf, enqueue, newSong, now, retry, startVideo, title, uid } from './rules.ts';
+import { addSong, allSongs, clear, dropFile, dropSong, edit, editLists, expose, fileUrl, getFile, getLists, getSong, has, lasting, listen, mark, missing, putFile, takeBack, type Asset, type Job, type Song } from './store.ts';
 
 interface Ask { p: string[]; q: URLSearchParams; body: any; file?: File; fields?: Record<string, string> }
 const routes: { method: string; at: RegExp; run: (a: Ask) => unknown }[] = [], on = (method: string, path: string, run: (a: Ask) => unknown) => { routes.push({ method, at: new RegExp(`^${path.replace(/\./g, '\\.').replace(/:\w+/g, '([^/]+)')}$`), run }); };
@@ -57,10 +57,10 @@ on('PATCH', '/api/projects/:id', async ({ p: [id], body }) => { const { settings
 on('DELETE', '/api/projects/:id', async ({ p: [id] }) => { song(id); await remove(id); return { ok: true }; });
 on('POST', '/api/projects/:id/duplicate', async ({ p: [id] }) => {
   const s = song(id), n = newSong({ song: s.song, auto: false, settings: s.settings, rights: s.rights }), src = s.source_asset_id ? s.assets[s.source_asset_id] : null, f = src && (await getFile(src.id)); n.name = `${s.name} (copy)`; if (s.lyrics) n.lyrics = { ...s.lyrics, version: 1 }; if (s.design) n.design = { doc: s.design.doc, version: 1 };
-  if (src && f) { const a = { ...src, id: uid(), created_at: now() }; await putFile(a.id, f, a.mime); n.assets[a.id] = a; n.source_asset_id = a.id; } await announce(advance(n)); await addSong(n); return { id: n.id };
+  if (src && f) { const a = { ...src, id: uid(), created_at: now() }; await putFile(a.id, f, a.mime); n.assets[a.id] = a; n.source_asset_id = a.id; } await announce(advance(n)); await addSong(n).catch(async (e) => { await takeBack(Object.keys(n.assets)); throw e; }); return { id: n.id };
 });
 /** Deleting is remembered, so that the copy kept with the user's account goes too. */
-async function remove(id: string) { await editLists((l) => { l.gone[id] = Date.now(); l.notices = l.notices.filter((n) => n.project_id !== id); }); await dropSong(id); }
+async function remove(id: string) { const at = Date.now(); await clear((l) => { l.gone[id] = at; l.notices = l.notices.filter((n) => n.project_id !== id); }, () => dropSong(id)); }
 on('POST', '/api/projects/actions', async ({ body }) => {
   const b = z.object({ ids: z.array(z.uuid()).min(1).max(1000), action: z.enum(['start', 'pause', 'resume', 'cancel', 'retry', 'prioritize', 'normal', 'archive', 'delete', 'approve', 'render', 'move_up', 'move_down']) }).parse(body); let n = 0;
   for (const s of b.ids.flatMap((id) => getSong(id) ?? []).sort((x, y) => y.priority - x.priority || x.position - y.position)) {
@@ -73,7 +73,7 @@ on('POST', '/api/projects/actions', async ({ body }) => {
       case 'move_up': case 'move_down': { const up = b.action === 'move_up', me = song(id), o = allSongs().filter((x) => x.priority === me.priority && !x.archived && (up ? x.position < me.position : x.position > me.position)).sort((x, y) => (up ? y.position - x.position : x.position - y.position))[0]; if (o) { await change(id, (x) => { x.position = o.position; }); await change(o.id, (x) => { x.position = me.position; }); } break; }
       case 'archive': await change(id, (x) => { x.archived = true; if (!x.away?.length) x.paused = x.status !== 'completed'; }); break;
       case 'approve': if (s.status !== 'awaiting_review') continue; await change(id, (x) => { coverOf(x)!.approved_at ??= now(); }); break;
-      case 'render': if (s.status !== 'ready_to_render') continue; await change(id, (x) => { enqueue(x, 'render', { renderId: newRender(x, 'full').id }); }); break;
+      case 'render': if (s.status !== 'ready_to_render') continue; try { await change(id, (x) => { startVideo(x, 'full'); }, true); } catch (e) { if ((e as ApiError).status !== 400) throw e; continue; } break; // one that is not ready is left out
       case 'delete': await remove(id); break;
     } n++;
   } return { changed: n };
@@ -87,7 +87,7 @@ async function look(file: File): Promise<Pick<Asset, 'id' | 'mime' | 'bytes' | '
   if (!file.size) no('That file is empty.'); const i = await engine.identify(file); return { id: uid(), ext: i.ext, mime: i.mime, bytes: file.size, duration_sec: i.duration, meta: { codec: i.codec, sampleRate: i.sampleRate, channels: i.channels }, sha256: await mark(file), created_at: now() };
 }
 /** Saves the file first. If the song cannot take it after all, the file goes again. */
-async function attach(id: string, a: Asset, file: File, fn: (s: Song) => void | false) { await putFile(a.id, file, a.mime); try { const s = await change(id, fn, true); if (!s.assets[a.id]) await dropFile(a.id); await expose([a.id]); return s; } catch (e) { await dropFile(a.id).catch(() => {}); throw e; } }
+async function attach(id: string, a: Asset, file: File, fn: (s: Song) => void | false) { await putFile(a.id, file, a.mime); try { const s = await change(id, fn, true); if (!s.assets[a.id]) await dropFile(a.id); await expose([a.id]); return s; } catch (e) { await takeBack([a.id]); throw e; } }
 on('POST', '/api/projects/:id/source', async ({ p: [id], file }) => {
   const { ext, ...a } = await look(file!), bad = lengthProblem(a.duration_sec!), x: Asset = { ...a, kind: 'source', filename: withoutExt(safeName(file!.name)) + ext }; if (bad) no(bad); song(id);
   await attach(id, x, file!, (s) => { s.assets[x.id] = x; s.source_asset_id = x.id; s.prompt_id = s.cover_id = null; s.updated_at = now(); }); return { ok: true };
@@ -125,16 +125,15 @@ on('POST', '/api/projects/:id/sync', async ({ p: [id] }) => { await change(id, (
 on('PUT', '/api/projects/:id/sync', async ({ p: [id], body }) => {
   const b = z.object({ coverId: z.uuid(), version: z.number().int(), lines: LinesSchema }).parse(body), s = await edit(id, (x) => { version(x, b.coverId); const y = x.syncs[b.coverId]; if (y?.version !== b.version) return no('The timing was changed in another tab. Reload to see the newer version.', 409, 'conflict'); Object.assign(y, { lines: b.lines, version: y.version + 1, method: y.method.startsWith('Edited') ? y.method : `Edited by you. ${y.method}` }); }); return { version: s.syncs[b.coverId].version, problems: timingProblems(b.lines, version(s, b.coverId).duration_sec!) };
 });
-on('PUT', '/api/projects/:id/design', async ({ p: [id], body }) => { const b = z.object({ doc: DesignSchema, version: z.number().int().min(0) }).parse(body); for (const a of [b.doc.background.assetId, b.doc.brand.logoAssetId]) if (a && !getLists().media.some((m) => m.id === a)) no('File not found.', 404); const s = await edit(id, (x) => { if ((x.design?.version ?? 0) !== b.version) no('The design was changed in another tab. Reload to see it.', 409, 'conflict'); x.design = { doc: b.doc, version: b.version + 1 }; }); return { version: s.design!.version }; });
+on('PUT', '/api/projects/:id/design', async ({ p: [id], body }) => { const b = z.object({ doc: DesignSchema, version: z.number().int().min(0) }).parse(body), doc = onlyWith(getLists().media.map((m) => m.id), b.doc), s = await edit(id, (x) => { if ((x.design?.version ?? 0) !== b.version) no('The design was changed in another tab. Reload to see it.', 409, 'conflict'); x.design = { doc, version: b.version + 1 }; }); return { version: s.design!.version }; });
 on('POST', '/api/projects/:id/render', async ({ p: [id], body }) => {
-  const { kind } = z.object({ kind: z.enum(['full', 'preview']).default('full') }).parse(body ?? {}), type = kind === 'full' ? 'render' : 'preview'; let out = '';
-  await change(id, (s) => { const c = coverOf(s), y = c && s.syncs[c.id]; if (!y || !c.approved_at) return no('Approve an instrumental and synchronize the lyrics first.'); const bad = timingProblems(y.lines, c.duration_sec!); if (kind === 'full' && bad.length) no(`Fix the timing first: ${bad.join('; ')}.`); if (s.jobs.some((j) => j.type === type && j.status !== 'failed')) no('A render is already running.', 409, 'busy'); s.jobs = s.jobs.filter((j) => j.type !== type); out = newRender(s, kind).id; enqueue(s, type, { renderId: out }); }, true); return { renderId: out };
+  const { kind } = z.object({ kind: z.enum(['full', 'preview']).default('full') }).parse(body ?? {}); let out = ''; await change(id, (s) => { out = startVideo(s, kind); }, true); return { renderId: out };
 });
 
 // ---- files, backgrounds and templates ----
 on('GET', '/api/assets', async ({ q }) => { const kinds = (q.get('kind') ?? '').split(','), t = (q.get('q') ?? '').toLowerCase(), list = files().filter((a) => kinds.includes(a.kind) && a.filename.toLowerCase().includes(t)).sort(late).slice(0, Number(q.get('limit')) || 100); await expose(list.map((a) => a.id)); return list; });
-on('POST', '/api/assets', async ({ file, fields }) => { const logo = fields?.kind === 'logo', f = file!, i = await engine.picture(f, logo), a: Asset = { id: uid(), kind: logo ? 'logo' : 'background', filename: safeName(f.name), mime: i.mime, bytes: f.size, duration_sec: i.duration, meta: { width: i.width, height: i.height, still: i.still }, sha256: '', created_at: now() }; await putFile(a.id, f, a.mime); await editLists((l) => { l.media.push(a); }); await expose([a.id]); return [a]; });
-on('DELETE', '/api/assets/:id', async ({ p: [id] }) => { if (!getLists().media.some((a) => a.id === id)) no('Delete the song to remove its audio and video.'); await editLists((l) => { l.media = l.media.filter((a) => a.id !== id); }); await dropFile(id); return { ok: true }; });
+on('POST', '/api/assets', async ({ file, fields }) => { const logo = fields?.kind === 'logo', f = file!, i = await engine.picture(f, logo), a: Asset = { id: uid(), kind: logo ? 'logo' : 'background', filename: safeName(f.name), mime: i.mime, bytes: f.size, duration_sec: i.duration, meta: { width: i.width, height: i.height, still: i.still }, sha256: '', created_at: now() }; await putFile(a.id, f, a.mime); await editLists((l) => { l.media.push(a); }).catch(async (e) => { await takeBack([a.id]); throw e; }); await expose([a.id]); return [a]; });
+on('DELETE', '/api/assets/:id', async ({ p: [id] }) => { if (!getLists().media.some((a) => a.id === id)) no('Delete the song to remove its audio and video.'); await clear((l) => { l.media = l.media.filter((a) => a.id !== id); }, () => dropFile(id)); return { ok: true }; });
 on('GET', '/api/templates', () => ({ builtin: TEMPLATES, mine: [...getLists().templates].sort(late) }));
 on('POST', '/api/templates', async ({ body }) => { const b = z.object({ name: z.string().trim().min(1, 'Name the template.').max(60), doc: DesignSchema }).parse(body), t = { id: uid(), ...b, created_at: now() }; await editLists((l) => { l.templates.push(t); }); return t; });
 on('DELETE', '/api/templates/:id', async ({ p: [id] }) => { await editLists((l) => { l.templates = l.templates.filter((t) => t.id !== id); }); return { ok: true }; });

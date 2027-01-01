@@ -18,6 +18,28 @@ export class Account {
     };
   }
 }
+/**
+ * A browser's database with a limit, as Chrome's was seen to behave: the space of a refused file stays taken until the next change that works,
+ * and while more is taken than allowed, only deletions work.
+ */
+export class Disk {
+  tables = new Map<string, Map<string, any>>(); room = Infinity; refused = 0; deny: (table: string, row: any) => boolean = () => false; private stuck = 0;
+  private size = (row: any) => (row.data?.size ?? 0) + JSON.stringify(row).length;
+  used() { let n = this.stuck; for (const t of this.tables.values()) for (const row of t.values()) n += this.size(row); return n; }
+  rows = (table: string) => [...(this.tables.get(table)?.values() ?? [])];
+  private db() {
+    const clone = (x: any) => (x?.data ? { ...x } : structuredClone(x)), soon = (f: () => void) => { setTimeout(f, 0); };
+    return { createObjectStore: (t: string) => { this.tables.set(t, new Map()); }, close() {}, transaction: (t: string) => {
+      const x: any = { error: null }, rows = this.tables.get(t)!, done = (r: any, result?: unknown) => soon(() => { r.result = result; x.oncomplete?.(); });
+      x.objectStore = () => ({
+        get: (id: string) => { const r = {}; done(r, clone(rows.get(id))); return r; }, getAll: () => { const r = {}; done(r, [...rows.values()].map(clone)); return r; }, getAllKeys: () => { const r = {}; done(r, [...rows.keys()]); return r; },
+        delete: (id: string) => { const r = {}; rows.delete(id); this.stuck = 0; done(r); return r; },
+        put: (row: any) => { const r = {}, n = this.size(row), old = rows.has(row.id) ? this.size(rows.get(row.id)) : 0; if (this.deny(t, row) || this.used() - old + n > this.room) { this.refused++; this.stuck += row.data?.size ?? 0; soon(() => { x.error = new DOMException('full', 'QuotaExceededError'); x.onabort?.(); }); return r; } rows.set(row.id, clone(row)); this.stuck = 0; done(r); return r; },
+      }); return x;
+    } };
+  }
+  indexedDB = { open: () => { const r: any = {}, fresh = !this.tables.size; r.result = this.db(); setTimeout(() => { if (fresh) r.onupgradeneeded?.(); r.onsuccess?.(); }, 0); return r; } };
+}
 /** "Audio" that says what it is: its kind, its length and a name. */
 export const audio = (ext: string, seconds: number, name: string, file = `${name}.${ext}`) => new File([`AUDIO|${ext}|${seconds}|${name}`], file, { type: '' });
 const MIME: Record<string, string> = { wav: 'audio/wav', mp3: 'audio/mpeg', flac: 'audio/flac' };
@@ -32,8 +54,8 @@ export const standIn = (o: Partial<Engine> = {}): Engine => {
     async video(o2) { o2.onProgress(0.5); return { file: new Blob(['VIDEO']), mime: 'video/mp4', duration: o2.show.duration, thumbnail: new Blob(['JPEG']) }; }, ...o,
   };
 };
-export async function device(o: { account?: Account; engine?: Partial<Engine>; pause?: number } = {}) {
-  vi.resetModules(); vi.stubGlobal('navigator', {}); vi.stubGlobal('BroadcastChannel', undefined); vi.stubGlobal('claude', o.account ? { use: async (n: string) => o.account!.use(n) } : undefined); // a module is one device: nothing is shared but the account
+export async function device(o: { account?: Account; engine?: Partial<Engine>; pause?: number; disk?: Disk } = {}) {
+  vi.resetModules(); vi.stubGlobal('navigator', {}); vi.stubGlobal('BroadcastChannel', undefined); vi.stubGlobal('indexedDB', o.disk?.indexedDB); vi.stubGlobal('claude', o.account ? { use: async (n: string) => o.account!.use(n) } : undefined); // a module is one device: nothing is shared but the account
   const store = await import('../../src/artifact/store.ts'), { createStudio } = await import('../../src/artifact/studio.ts'), { startWorker } = await import('../../src/artifact/jobs.ts'), { startAccount } = await import('../../src/artifact/cloud.ts'), cloud = await import('../../src/artifact/cloud.ts'), backup = await import('../../src/artifact/backup.ts'), engine = standIn(o.engine);
   await store.open(); const studio = createStudio(engine); startWorker(engine); startAccount(o.pause ?? 30);
   const d = {

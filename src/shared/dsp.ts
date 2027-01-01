@@ -161,7 +161,6 @@ function sectionsOf(chroma: Float32Array[], rms: number[], dur: number): Section
 }
 
 const avg = (a: ArrayLike<number>) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i]; return a.length ? s / a.length : 0; };
-const sd = (a: number[]) => { const m = avg(a); return Math.sqrt(avg(a.map((v) => (v - m) ** 2))); };
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
 /** Where a centred voice is probably singing, 0..1 at CHROMA_FPS. A hint, not a detector. */

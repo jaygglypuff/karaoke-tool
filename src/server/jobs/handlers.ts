@@ -1,6 +1,5 @@
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { env } from '../env.ts';
 import { insert, one, q, update, type Row } from '../db.ts';
 import { FatalError, notify, safeName, usage } from '../util.ts';
 import { dropAssets } from './queue.ts';

@@ -3,6 +3,7 @@ import { emit, notify, UserError } from '../util.ts';
 import { NEEDS_YOU, type Status } from '../../shared/types.ts';
 import { defaultDesign, type Design } from '../../shared/design.ts';
 import { aceCaption } from '../../shared/arrange.ts';
+import { timingProblems } from '../../shared/lyrics.ts';
 import { aceAccount } from '../services/ace.ts';
 import { enqueue, PIPELINE } from './queue.ts';
 import { nextStep, type Snapshot } from '../../shared/next-step.ts';
@@ -118,6 +119,17 @@ export async function newRender(p: Row, kind: 'full' | 'preview', c?: Tx) {
   const { doc } = await designFor(p.id, p.user_id, c);
   return insert('renders', { project_id: p.id, cover_id: p.cover_id, kind, spec: doc }, c);
 }
+/** Starts a video if the song is ready for one. Otherwise it says what is missing. */
+export async function startVideo(p: Row, kind: 'full' | 'preview'): Promise<string> {
+  const y = p.cover_id && (await one('SELECT s.lines, c.duration_sec, c.approved_at FROM syncs s JOIN covers c ON c.id=s.cover_id WHERE c.id=$1', [p.cover_id])), type = kind === 'full' ? 'render' : 'preview';
+  if (!y?.approved_at) throw new UserError('Approve an instrumental and synchronize the lyrics first.'); const bad = timingProblems(y.lines, y.duration_sec); if (kind === 'full' && bad.length) throw new UserError(`Fix the timing first: ${bad.join('; ')}.`);
+  const id = await tx(async (c) => {
+    await lock(p.id, c); if (await one(`SELECT 1 FROM jobs WHERE project_id=$1 AND type=$2 AND status IN ('queued','running')`, [p.id, type], c)) throw new UserError('A render is already running.', 409, 'busy');
+    const rn = await newRender(p, kind, c); await enqueue({ type, userId: p.user_id, projectId: p.id, payload: { renderId: rn.id } }, c); return rn.id as string;
+  }); await advance(p.id, { clear: true }); return id;
+}
+/** The same for many songs: one that is not ready is left out. */
+export const tryVideo = (p: Row) => startVideo(p, 'full').then(() => true, (e) => { if (e instanceof UserError) return false; throw e; });
 /** Called when a pipeline job has failed for good. */
 export async function onJobFailed(job: Row, error: string) {
   if (job.payload.coverId) {
@@ -139,5 +151,7 @@ export async function retry(p: Row) {
     if (t?.status === 'failed') await tx((c) => newCover(p, cv.prompt_id, c)); else await update('covers', cv.id, { status: 'queued', error: null });
   }
   await q(`UPDATE renders SET status='superseded' WHERE project_id=$1 AND status='failed'`, [p.id]);
+  const last = await one(`SELECT type FROM jobs WHERE project_id=$1 AND status='failed' AND type=ANY($2) ORDER BY created_at DESC LIMIT 1`, [p.id, PIPELINE]);
+  if (last?.type === 'render' && (await tryVideo(p))) return; // the video was asked for, so it starts again even in a song that stops for approval
   await advance(p.id, { clear: true });
 }

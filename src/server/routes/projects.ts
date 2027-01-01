@@ -11,12 +11,12 @@ import { getAsset, openRead, saveAsset, toLocal, withTemp } from '../services/st
 import { probe } from '../services/media.ts';
 import { attachSource, projectFiles } from '../jobs/handlers.ts';
 import { importFile } from './mcp.ts';
-import { advance, approveCover, designFor, importCovers, newCover, newRender, releaseCover, retry, startCover } from '../jobs/pipeline.ts';
+import { advance, approveCover, designFor, importCovers, newCover, releaseCover, retry, startCover, startVideo, tryVideo } from '../jobs/pipeline.ts';
 import { discard, dropAssets, enqueue } from '../jobs/queue.ts';
 import { aceAccount } from '../services/ace.ts';
 import { DesignSchema, LinesSchema, RightsSchema, SettingsSchema } from '../../shared/schema.ts';
 import { parseLyrics, timingProblems, toLrc, toSrt } from '../../shared/lyrics.ts';
-import { frameSize, TEMPLATES } from '../../shared/design.ts';
+import { frameSize, onlyWith, TEMPLATES } from '../../shared/design.ts';
 import { STATUSES } from '../../shared/types.ts';
 
 const Id = z.uuid();
@@ -111,7 +111,7 @@ export function projectRoutes(app: FastifyInstance) {
         case 'move_up': case 'move_down': { const up = b.action === 'move_up', o = await one(`SELECT id,position FROM projects WHERE user_id=$1 AND priority=$2 AND NOT archived AND batch_id IS NOT DISTINCT FROM $4 AND position ${up ? '<' : '>'} $3 ORDER BY position ${up ? 'DESC' : 'ASC'} LIMIT 1`, [r.user.id, p.priority, p.position, p.batch_id]); if (o) { await update('projects', p.id, { position: o.position }); await update('projects', o.id, { position: p.position }); } break; }
         case 'archive': await update('projects', p.id, { archived: true, paused: p.status !== 'completed' }); break;
         case 'approve': if (p.status !== 'awaiting_review') continue; await approveCover(p.cover_id, r.user.email); break;
-        case 'render': if (p.status !== 'ready_to_render') continue; { const rn = await newRender(p, 'full'); await enqueue({ type: 'render', userId: p.user_id, projectId: p.id, payload: { renderId: rn.id } }); } break;
+        case 'render': if (p.status !== 'ready_to_render' || !(await tryVideo(p))) continue; break;
         case 'delete': await forget(p); break;
       }
       n++; if (b.action !== 'delete') await advance(p.id);
@@ -198,14 +198,11 @@ export function projectRoutes(app: FastifyInstance) {
   app.get('/api/projects/:id/lyrics.:ext', async (r, rep) => { const p = await mine(r), s = (await one('SELECT * FROM songs WHERE id=$1', [p.song_id]))!, y = await one('SELECT lines FROM syncs WHERE cover_id=$1', [p.cover_id]), ext = (r.params as any).ext; if (!y) throw new UserError('There is no synchronized text yet.', 404); rep.header('content-disposition', disposition(`${safeName(s.title)}.${ext === 'srt' ? 'srt' : 'lrc'}`)).type('text/plain; charset=utf-8'); return ext === 'srt' ? toSrt(y.lines) : toLrc(y.lines, s as any, true); });
 
   app.put('/api/projects/:id/design', async (r) => {
-    const p = await mine(r), b = z.object({ doc: DesignSchema, version: z.number().int().min(0) }).parse(r.body); for (const id of [b.doc.background.assetId, b.doc.brand.logoAssetId]) if (id) await getAsset(r.user.id, id);
-    const ok = await one(`INSERT INTO designs (project_id,doc) VALUES ($1,$2) ON CONFLICT (project_id) DO UPDATE SET doc=$2, version=designs.version+1, updated_at=now() WHERE designs.version=$3 RETURNING version`, [p.id, JSON.stringify(b.doc), b.version]); if (!ok) throw new UserError('The design was changed on another device. Reload to see it.', 409, 'conflict'); await emit(r.user.id, 'project', p.id); return { version: ok.version };
+    const p = await mine(r), b = z.object({ doc: DesignSchema, version: z.number().int().min(0) }).parse(r.body), files = await q('SELECT id FROM assets WHERE user_id=$1 AND id=ANY($2::uuid[])', [r.user.id, [b.doc.background.assetId, b.doc.brand.logoAssetId].filter(Boolean)]), doc = onlyWith(files.map((a) => a.id), b.doc);
+    const ok = await one(`INSERT INTO designs (project_id,doc) VALUES ($1,$2) ON CONFLICT (project_id) DO UPDATE SET doc=$2, version=designs.version+1, updated_at=now() WHERE designs.version=$3 RETURNING version`, [p.id, JSON.stringify(doc), b.version]); if (!ok) throw new UserError('The design was changed on another device. Reload to see it.', 409, 'conflict'); await emit(r.user.id, 'project', p.id); return { version: ok.version };
   });
   app.post('/api/projects/:id/render', async (r) => {
-    const p = await mine(r), b = z.object({ kind: z.enum(['full', 'preview']).default('full') }).parse(r.body ?? {}), y = p.cover_id && (await one('SELECT s.lines, c.duration_sec, c.approved_at FROM syncs s JOIN covers c ON c.id=s.cover_id WHERE c.id=$1', [p.cover_id]));
-    if (!y?.approved_at) throw new UserError('Approve an instrumental and synchronize the lyrics first.'); const bad = timingProblems(y.lines, y.duration_sec); if (b.kind === 'full' && bad.length) throw new UserError(`Fix the timing first: ${bad.join('; ')}.`);
-    if (await one(`SELECT 1 FROM jobs WHERE project_id=$1 AND type=$2 AND status IN ('queued','running')`, [p.id, b.kind === 'full' ? 'render' : 'preview'])) throw new UserError('A render is already running.', 409, 'busy');
-    const rn = await newRender(p, b.kind); await enqueue({ type: b.kind === 'full' ? 'render' : 'preview', userId: r.user.id, projectId: p.id, payload: { renderId: rn.id } }); await advance(p.id, { clear: true }); return { renderId: rn.id };
+    const p = await mine(r), b = z.object({ kind: z.enum(['full', 'preview']).default('full') }).parse(r.body ?? {}); return { renderId: await startVideo(p, b.kind) };
   });
   app.post('/api/projects/:id/cloud', async (r) => { const p = await mine(r), b = z.object({ connectionId: Id }).parse(r.body); if (!(await one('SELECT 1 FROM connections WHERE id=$1 AND user_id=$2', [b.connectionId, r.user.id]))) throw new UserError('Storage connection not found.', 404); await enqueue({ type: 'cloud', userId: r.user.id, projectId: p.id, payload: b, dedupe: `cloud:${p.id}:${b.connectionId}` }); await emit(r.user.id, 'project', p.id); return { ok: true }; });
   app.get('/api/projects/:id/download.zip', async (r, rep) => {

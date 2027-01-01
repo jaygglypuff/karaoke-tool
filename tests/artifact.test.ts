@@ -1,6 +1,6 @@
 /** The artifact version's own rules: what it keeps, what it gives back, and how two devices of one person stay in step. */
 import { afterAll, expect, test, vi } from 'vitest';
-import { Account, audio, device } from './support/device.ts';
+import { Account, audio, device, Disk } from './support/device.ts';
 afterAll(() => vi.unstubAllGlobals());
 const settle = (ms = 250) => new Promise((r) => setTimeout(r, ms));
 
@@ -70,4 +70,52 @@ test('a song with very many versions still fits, and no version is lost', async 
   await a.store.edit(id, (s) => { const c = s.covers[0]; for (let i = 2; i < 14; i++) { const n = { ...c, id: crypto.randomUUID(), version_no: i }; s.covers.push(n); s.syncs[n.id] = { ...s.syncs[c.id] }; } }); const full = a.store.textOf(a.store.getSong(id)!); expect(JSON.stringify(full).length).toBeGreaterThan(262_144); await a.until('saved', () => acc.docs.get(id)?.changed === a.store.getSong(id)!.changed); expect(JSON.stringify(acc.docs.get(id)).length).toBeLessThan(250_000);
   const b = await device({ account: acc }); await b.until('arrived', () => b.store.getSong(id)); await b.call('PATCH', `/api/projects/${id}`, { tags: ['edited there'] }); await a.until('the edit arrives', async () => (await a.song(id)).tags[0] === 'edited there'); const s = a.store.getSong(id)!; expect(s.covers).toHaveLength(13); expect(Object.keys(s.syncs)).toHaveLength(13);
   await a.store.edit(id, (x) => { for (let i = 14; i < 150; i++) x.covers.push({ ...x.covers[0], id: crypto.randomUUID(), version_no: i, caption: 'x'.repeat(1900) }); }); await a.until('saved with only the version in use', () => acc.docs.get(id)?.changed === a.store.getSong(id)!.changed && acc.docs.get(id).song.covers.length === 1); await settle(50); await b.call('PATCH', `/api/projects/${id}`, { tags: ['again'] }); await a.until('the edit arrives', async () => (await a.song(id)).tags[0] === 'again'); expect(a.store.getSong(id)!.covers).toHaveLength(149);
+});
+
+const FULL = /no room left/;
+test('no room for a recording: it is refused and leaves nothing behind, and deleting a song makes room', async () => {
+  const disk = new Disk(), a = await device({ disk }), big = () => new File([`AUDIO|wav|60|big|${'x'.repeat(50_000)}`], 'big.wav'), { id: one } = await a.call('POST', '/api/projects', { song: { title: 'First', artist: 'A' }, rights: { basis: 'owner', confirmed: true } }); await a.send(`/api/projects/${one}/source`, big()); await a.until('analyzed', async () => (await a.song(one)).status === 'awaiting_cover'); disk.room = disk.used() + 20_000; const { id: two } = await a.call('POST', '/api/projects', { song: { title: 'Second', artist: 'B' }, rights: { basis: 'owner', confirmed: true } });
+  await expect(a.send(`/api/projects/${two}/source`, big())).rejects.toThrow(FULL); expect(disk.rows('files')).toHaveLength(1); expect((await a.song(one)).status).toBe('awaiting_cover'); await a.call('PATCH', `/api/projects/${one}`, { favorite: true }); expect((await a.song(one)).favorite).toBe(true); // small things can still be saved
+  await a.act(one, 'delete'); expect(a.store.getSong(one)).toBeUndefined(); expect(disk.rows('files')).toHaveLength(0); expect(disk.rows('lists')[0].gone[one]).toBeGreaterThan(0); await a.send(`/api/projects/${two}/source`, big()); await a.until('analyzed', async () => (await a.song(two)).status === 'awaiting_cover');
+});
+test('no room for anything: songs and backgrounds can still be deleted, and the deletion is not forgotten', async () => {
+  const disk = new Disk(), acc = new Account(), a = await device({ disk, account: acc }), id = await a.make({ to: 'source' }), [bg] = await a.send('/api/assets', new File(['PNG'], 'sea.png'), { kind: 'background' }); await a.until('in the account', () => acc.docs.get(id)?.song); disk.deny = () => true;
+  await expect(a.call('PATCH', `/api/projects/${id}`, { favorite: true })).rejects.toThrow(FULL); await a.call('DELETE', `/api/assets/${bg.id}`); await a.act(id, 'delete'); expect(a.store.getSong(id)).toBeUndefined(); expect(a.store.getLists().media).toHaveLength(0); expect(disk.rows('files')).toHaveLength(0); await a.until('deleted in the account too', () => acc.docs.get(id)?.gone);
+  disk.deny = () => false; await a.call('PATCH', '/api/me', { prefs: { melodyRole: 'guide' } }); expect(disk.rows('lists')[0].gone[id]).toBeGreaterThan(0); expect(disk.rows('lists')[0].media).toHaveLength(0);
+});
+test('a video that does not fit is made once, not three times, and can be started again when there is room', async () => {
+  let n = 0; const disk = new Disk(), a = await device({ disk, engine: { async video() { n++; return { file: new Blob(['VIDEO'.repeat(1000)]), mime: 'video/mp4', duration: 61, thumbnail: null }; } } }), id = await a.make({ to: 'cover' }); disk.deny = (t, row) => t === 'files' && row.type === 'video/mp4'; await a.words(id, 'One line');
+  await a.until('explained', async () => (await a.song(id)).status === 'failed'); expect(n).toBe(1); expect((await a.song(id)).status_note).toMatch(FULL); expect(disk.rows('files').some((f) => f.type === 'video/mp4')).toBe(false); disk.deny = () => false; await a.act(id, 'retry'); await a.until('finished', async () => (await a.song(id)).status === 'completed'); expect(n).toBe(2);
+});
+test('a step that cannot even save how it ended waits and says so, without trying again and again', async () => {
+  let go = () => {}; const gate = new Promise<void>((r) => { go = r; }), disk = new Disk(), a = await device({ disk, engine: { async video() { await gate; return { file: new Blob(['VIDEO']), mime: 'video/mp4', duration: 61, thumbnail: null }; } } }), id = await a.make({ to: 'cover' }); await a.words(id, 'One line'); await a.until('rendering', async () => (await a.song(id)).jobs.some((j: any) => j.status === 'running'));
+  disk.deny = () => true; go(); await a.until('said', async () => FULL.test((await a.song(id)).jobs[0]?.message ?? '')); const before = disk.refused; await settle(400); expect(disk.refused - before).toBeLessThan(5); disk.deny = () => false; a.store.tell({ t: 'lists' }); await a.until('no longer running', async () => (await a.song(id)).status === 'failed'); await a.act(id, 'retry'); await a.until('finished', async () => (await a.song(id)).status === 'completed');
+});
+test('a step that is waiting its turn when the room ends goes on by itself later', async () => {
+  const disk = new Disk(), a = await device({ disk }), id = await a.make({ to: 'cover' }); disk.deny = (t, row) => t === 'songs' && row.jobs.some((j: any) => j.status === 'running'); await a.words(id, 'One line'); await a.until('said', async () => FULL.test((await a.song(id)).jobs[0]?.message ?? '')); const before = disk.refused; await settle(400); expect(disk.refused - before).toBeLessThan(5); disk.deny = () => false; await a.until('finished', async () => (await a.song(id)).status === 'completed', 20_000);
+}, 30_000);
+test('a page opened without any room still does its work once there is some', async () => {
+  const disk = new Disk(), a = await device({ disk, engine: { video: () => new Promise(() => {}) } }), id = await a.make({ to: 'cover' }); await a.words(id, 'One line'); await a.until('rendering', async () => (await a.song(id)).jobs.some((j: any) => j.status === 'running')); disk.deny = () => true;
+  const b = await device({ disk }); await b.until('said', async () => FULL.test((await b.song(id)).jobs[0]?.message ?? '')); disk.deny = () => false; b.store.tell({ t: 'lists' }); await b.until('finished', async () => (await b.song(id)).status === 'completed');
+});
+test('a notice that cannot be saved costs nothing', async () => {
+  const disk = new Disk(), a = await device({ disk }); disk.deny = (t) => t === 'lists'; const id = await a.make(), s = await a.song(id); expect(s.status).toBe('completed'); for (const x of Object.keys(a.store.getSong(id)!.assets)) expect(a.store.has(x), 'every file a song names is here').toBe(true); expect((await a.get('/api/notifications')).items.length).toBeGreaterThan(0);
+});
+test('a song from the account waits until there is room for it', async () => {
+  const acc = new Account(), a = await device({ account: acc }), id = await a.make({ to: 'source' }); await a.until('in the account', () => acc.docs.get(id)?.song); const disk = new Disk(), b = await device({ account: acc, disk }); disk.deny = (t) => t === 'songs'; await settle(); expect(b.store.getSong(id)).toBeUndefined(); disk.deny = () => false; b.store.tell({ t: 'lists' }); await b.until('arrived', () => b.store.getSong(id)); await b.until('in step', () => b.account() === 'on');
+});
+test('a backup that does not fit leaves no stray files', async () => {
+  const a = await device(), id = await a.make(), zip = await a.backup.pack(a.store.allSongs(), true), disk = new Disk(), b = await device({ disk }); disk.deny = (t) => t === 'files' && disk.rows('files').length >= 2; await expect(b.send('/api/restore', new File([zip], 'backup.zip'))).rejects.toThrow(FULL); expect(disk.rows('files')).toHaveLength(0); disk.deny = () => false; expect((await b.send('/api/restore', new File([zip], 'backup.zip'))).added).toEqual([id]);
+});
+test('a design can still be saved after its background was deleted', async () => {
+  const a = await device(), id = await a.make({ to: 'source' }), [bg] = await a.send('/api/assets', new File(['PNG'], 'sea.png'), { kind: 'background' }), d = (await a.song(id)).design, doc = { ...d.doc, background: { ...d.doc.background, kind: 'image', assetId: bg.id } }; const { version } = await a.call('PUT', `/api/projects/${id}/design`, { doc, version: d.version }); await a.call('DELETE', `/api/assets/${bg.id}`);
+  await a.call('PUT', `/api/projects/${id}/design`, { doc: { ...doc, background: { ...doc.background, kind: 'scene' } }, version }); expect((await a.song(id)).design.doc.background).toMatchObject({ kind: 'scene', assetId: null });
+});
+test('retrying starts a failed video again, also in a song that stops for approval', async () => {
+  let broken = true; const a = await device({ engine: { async video() { if (broken) throw new (await import('../src/artifact/engine.ts')).Final('The encoder stopped.'); return { file: new Blob(['VIDEO']), mime: 'video/mp4', duration: 61, thumbnail: null }; } } }), id = await a.make({ auto: false, to: 'source' }); await a.send(`/api/projects/${id}/covers/import`, audio('wav', 61, 'x')); await a.until('checked', async () => (await a.song(id)).status === 'awaiting_review');
+  await a.call('POST', `/api/projects/${id}/covers/${(await a.song(id)).cover_id}/approve`); await a.words(id, 'One line'); await a.until('ready', async () => (await a.song(id)).status === 'ready_to_render'); await a.call('POST', `/api/projects/${id}/render`, { kind: 'full' }); await a.until('failed', async () => (await a.song(id)).status === 'failed'); broken = false; await a.act(id, 'retry'); await a.until('finished', async () => (await a.song(id)).status === 'completed');
+});
+test('a video with lines missing is not started, one by one or in a list', async () => {
+  const a = await device(), id = await a.make({ auto: false, to: 'source' }); await a.send(`/api/projects/${id}/covers/import`, audio('wav', 61, 'x')); await a.until('checked', async () => (await a.song(id)).status === 'awaiting_review'); const cover = (await a.song(id)).cover_id; await a.call('POST', `/api/projects/${id}/covers/${cover}/approve`); await a.words(id, 'One line\nAnother line'); await a.until('ready', async () => (await a.song(id)).status === 'ready_to_render');
+  const y = (await a.song(id)).sync; await a.call('PUT', `/api/projects/${id}/sync`, { coverId: cover, version: y.version, lines: y.lines.map((l: any, i: number) => (i ? { ...l, start: null, end: null, words: [] } : l)) }); await expect(a.call('POST', `/api/projects/${id}/render`, { kind: 'full' })).rejects.toThrow(/Fix the timing first/); expect((await a.call('POST', '/api/projects/actions', { ids: [id], action: 'render' })).changed).toBe(0); expect((await a.song(id)).status).toBe('ready_to_render');
 });
