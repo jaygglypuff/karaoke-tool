@@ -10,7 +10,7 @@ import { nextStep, type Snapshot } from '../../shared/next-step.ts';
 
 export interface ProjectSettings { preference?: string; instruction?: string; melodyRole?: 'guide' | 'lead' | 'space'; referenceMode?: 'score' | 'audio'; lossless?: 'flac' | 'wav' | null; wantsVideo?: boolean; detailed?: boolean; sourceUrl?: string; sourceNote?: string; outputFolder?: string; skipIdentify?: boolean }
 
-async function snapshot(p: Row, c: Tx): Promise<Snapshot & { design?: Row; coverRow?: Row }> {
+async function snapshot(p: Row, c: Tx): Promise<Snapshot & { researched: boolean; coverRow?: Row }> {
   const s = (await one('SELECT * FROM songs WHERE id=$1', [p.song_id], c))!;
   const set = p.settings as ProjectSettings;
   const an = p.source_asset_id ? await one('SELECT detailed IS NOT NULL AS detailed FROM analyses WHERE asset_id=$1', [p.source_asset_id], c) : undefined;
@@ -25,12 +25,12 @@ async function snapshot(p: Row, c: Tx): Promise<Snapshot & { design?: Row; cover
     source: !!p.source_asset_id, sourceUrl: !!set.sourceUrl, rights: !!p.rights, analyzed: !!an, detailWanted: !!set.detailed && !an?.detailed, prompt: !!p.prompt_id,
     cover: cover ? { status: cover.status, approved: !!cover.approved_at, qc: cover.qc?.verdict ?? null, error: cover.error } : null, making: !!p.making_until && +p.making_until > Date.now(), problem: p.maker_note ?? (cover?.status === 'failed' ? `The last cover could not be used: ${cover.error}` : null), wantsVideo: set.wantsVideo !== false,
     lyrics: !!ly, lyricsReviewed: !!ly?.reviewed, synced: !!sync, syncCurrent: sync?.lyrics_version === ly?.version, render: !rn ? 'none' : rn.status === 'done' ? 'done' : rn.status === 'failed' ? 'failed' : rn.status === 'superseded' ? 'none' : 'active',
-    liveJob: live?.type ?? null, failedJob: failed ? { type: failed.type, error: failed.error } : null, coverRow: cover,
+    liveJob: live?.type ?? null, failedJob: failed ? { type: failed.type, error: failed.error } : null, coverRow: cover, researched: !!s.external.researched,
   };
 }
 
 /** One change to a project at a time, across all processes. Held until the transaction ends. */
-const lock = (projectId: string, c: Tx) => c.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`project:${projectId}`]);
+export const lock = (projectId: string, c: Tx) => c.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`project:${projectId}`]);
 
 /** Looks at where a project is and starts the next piece of work. Safe to call any number of times. */
 export async function advance(projectId: string, opts: { clear?: boolean } = {}): Promise<void> {
@@ -40,6 +40,7 @@ export async function advance(projectId: string, opts: { clear?: boolean } = {})
     if (opts.clear) await c.query(`UPDATE jobs SET status='dismissed' WHERE project_id=$1 AND status='failed' AND type=ANY($2)`, [projectId, PIPELINE]);
     for (let i = 0; i < 3; i++) {
       const s = await snapshot(p, c), step = nextStep(s);
+      if (s.song.confirmed && !s.researched && !p.cancelled) { await c.query(`UPDATE songs SET external=external||'{"researched":true}' WHERE id=$1`, [p.song_id]); await enqueue({ type: 'research', userId: p.user_id, projectId }, c); } // once for each song
       if (step.approve) { await approveCover(p.cover_id, 'automatic checks', c); continue; }
       if (step.enqueue) {
         let payload: object = {};
@@ -166,7 +167,7 @@ export async function onJobFailed(job: Row, error: string) {
   }
   if (job.payload.renderId) await q(`UPDATE renders SET status='failed', error=$2 WHERE id=$1`, [job.payload.renderId, error]);
   if (job.payload.publicationId) await q(`UPDATE publications SET status='failed', error=$2 WHERE id=$1 AND remote_id IS NULL`, [job.payload.publicationId, error]);
-  if (job.project_id && !PIPELINE.includes(job.type)) await notify(job.user_id, 'task_failed', `${{ cloud: 'Cloud copy', publish: 'Publishing', preview: 'Preview', describe: 'Lyrics transcription', vocal_check: 'Vocal check' }[job.type as string] ?? 'Task'} failed`, error, job.project_id);
+  if (job.project_id && !PIPELINE.includes(job.type) && job.type !== 'research') await notify(job.user_id, 'task_failed', `${{ cloud: 'Cloud copy', publish: 'Publishing', preview: 'Preview', describe: 'Lyrics transcription', vocal_check: 'Vocal check' }[job.type as string] ?? 'Task'} failed`, error, job.project_id);
 }
 /** Failed work starts again from the stage that failed. Anything already finished is kept. */
 export async function retry(p: Row) {

@@ -11,18 +11,22 @@ import { getAsset, openRead, saveAsset, toLocal, withTemp } from '../services/st
 import { probe } from '../services/media.ts';
 import { attachSource, projectFiles } from '../jobs/handlers.ts';
 import { takeFiles, type Upload } from '../services/intake.ts';
+import { editSong } from '../services/song.ts';
+import { wordsAt } from '../services/words.ts';
 import { advance, approveCover, designFor, fillWords, importCovers, newCover, releaseCover, restartCover, retry, startCover, startVideo, tryVideo } from '../jobs/pipeline.ts';
 import { discard, dropAssets, enqueue, enqueueSplit } from '../jobs/queue.ts';
 import { aceAccount } from '../services/ace.ts';
-import { DesignSchema, LinesSchema, RightsSchema, SettingsSchema } from '../../shared/schema.ts';
+import { lookUp } from '../services/discovery.ts';
+import { DesignSchema, LinesSchema, RightsSchema, SettingsSchema, SongEdit } from '../../shared/schema.ts';
 import { parseLyrics, timingProblems, toLrc, toSrt } from '../../shared/lyrics.ts';
 import { frameSize, fullDesign, onlyWith, TEMPLATES } from '../../shared/design.ts';
+import { songName } from '../../shared/names.ts';
 import { STATUSES } from '../../shared/types.ts';
 
 const Id = z.uuid();
 export const mine = async (r: FastifyRequest, key = 'id'): Promise<Row> => { const id = Id.safeParse((r.params as any)[key]); const p = id.success && (await one('SELECT * FROM projects WHERE id=$1 AND user_id=$2', [id.data, r.user.id])); if (!p) throw new UserError('Project not found.', 404, 'not_found'); return p; };
 const LIST = `SELECT p.id,p.name,p.status,p.status_note,p.auto,p.paused,p.favorite,p.archived,p.tags,p.batch_id,p.priority,p.position,p.created_at,p.updated_at,p.settings,s.title,s.artist,s.version,s.artwork_url,c.mp3_asset_id,c.duration_sec,
-  (SELECT row_to_json(j) FROM (SELECT type,status,progress,message,error,attempts FROM jobs WHERE project_id=p.id AND status IN ('queued','running') ORDER BY created_at DESC LIMIT 1) j) AS job,
+  (SELECT row_to_json(j) FROM (SELECT type,status,progress,message,error,attempts FROM jobs WHERE project_id=p.id AND status IN ('queued','running') AND type<>'research' ORDER BY created_at DESC LIMIT 1) j) AS job,
   (SELECT thumbnail_asset_id FROM renders r WHERE r.project_id=p.id AND r.status='done' AND r.kind='full' ORDER BY created_at DESC LIMIT 1) AS thumbnail_asset_id
   FROM projects p JOIN songs s ON s.id=p.song_id LEFT JOIN covers c ON c.id=p.cover_id`;
 
@@ -34,7 +38,7 @@ export async function createProject(userId: string, o: { song: z.infer<typeof So
   const s = o.song;
   const p = await tx(async (c) => {
     const song = await insert('songs', { user_id: userId, title: s.title, artist: s.artist, album: s.album ?? null, year: s.year ?? null, version: s.version ?? null, genre: s.genre ?? null, duration_sec: s.durationSec ?? null, artwork_url: s.artworkUrl ?? null, isrc: s.isrc ?? null, source_url: s.sourceUrl ?? null, source_platform: s.sourcePlatform ?? null, confirmed_at: o.confirmed ? new Date() : null }, c);
-    return insert('projects', { user_id: userId, song_id: song.id, batch_id: o.batchId ?? null, name: s.artist ? `${s.artist} - ${s.title}` : s.title, auto: !!o.auto, settings: o.settings ?? {}, rights: o.rights ? { ...o.rights, at: new Date().toISOString() } : null }, c);
+    return insert('projects', { user_id: userId, song_id: song.id, batch_id: o.batchId ?? null, name: songName(s), auto: !!o.auto, settings: o.settings ?? {}, rights: o.rights ? { ...o.rights, at: new Date().toISOString() } : null }, c);
   });
   if (o.rights) await audit(userId, 'rights.confirmed', p.id, o.rights);
   await advance(p.id); return p;
@@ -83,7 +87,7 @@ export function projectRoutes(app: FastifyInstance) {
       ...p, song: await one('SELECT * FROM songs WHERE id=$1', [p.song_id]), source: p.source_asset_id && (await one('SELECT id,filename,mime,bytes,duration_sec,meta,created_at FROM assets WHERE id=$1', [p.source_asset_id])),
       analyses: Object.fromEntries(an.map((a) => [a.asset_id, a])), prompts: await q('SELECT * FROM prompts WHERE project_id=$1 ORDER BY created_at DESC', [p.id]), covers: cov, lyrics: (await one('SELECT * FROM lyrics WHERE project_id=$1', [p.id])) ?? null,
       sync: (p.cover_id && (await one('SELECT * FROM syncs WHERE cover_id=$1', [p.cover_id]))) || null, design: d, renders: await q(`SELECT r.*, a.bytes, a.filename FROM renders r LEFT JOIN assets a ON a.id=r.video_asset_id WHERE r.project_id=$1 ORDER BY r.created_at DESC LIMIT 20`, [p.id]),
-      jobs: await q(`SELECT id,type,status,progress,message,error,attempts,max_attempts,created_at,payload->>'coverId' AS cover_id FROM jobs WHERE project_id=$1 AND status IN ('queued','running','failed') ORDER BY created_at DESC LIMIT 12`, [p.id]),
+      jobs: await q(`SELECT id,type,status,progress,message,error,attempts,max_attempts,created_at,payload->>'coverId' AS cover_id FROM jobs WHERE project_id=$1 AND status IN ('queued','running','failed') AND type<>'research' ORDER BY created_at DESC LIMIT 12`, [p.id]),
       cloud: await q('SELECT f.*, c.label FROM cloud_files f JOIN connections c ON c.id=f.connection_id WHERE f.project_id=$1 ORDER BY f.path', [p.id]), publications: await q('SELECT * FROM publications WHERE project_id=$1 ORDER BY created_at DESC', [p.id]),
       aceTasks: await q('SELECT id,purpose,capability,status,task_id,list_price_usd,created_at,finished_at,error FROM ace_tasks WHERE project_id=$1 ORDER BY created_at DESC LIMIT 20', [p.id]), aceReady: !!(await aceAccount(r.user.id)),
     };
@@ -133,8 +137,12 @@ export function projectRoutes(app: FastifyInstance) {
   app.post('/api/projects/:id/song', async (r) => {
     const p = await mine(r), b = SongInput.extend({ confirm: z.boolean().default(true) }).parse(r.body);
     await update('songs', p.song_id, { title: b.title, artist: b.artist, album: b.album ?? null, year: b.year ?? null, version: b.version ?? null, genre: b.genre ?? null, duration_sec: b.durationSec ?? null, isrc: b.isrc ?? null, ...(b.artworkUrl ? { artwork_url: b.artworkUrl } : {}), ...(b.confirm ? { confirmed_at: new Date() } : { confirmed_at: null, candidates: [], external: {} }) });
-    await update('projects', p.id, { name: b.artist ? `${b.artist} - ${b.title}` : b.title }); await advance(p.id, { clear: true }); return { ok: true };
+    await update('projects', p.id, { name: songName(b) }); await advance(p.id, { clear: true }); return { ok: true };
   });
+  /** Title, singer and the rest can be changed at any time, also when everything is finished. */
+  app.patch('/api/projects/:id/song', async (r) => { const p = await mine(r), b = SongEdit.parse(r.body); if (Object.keys(b).length) { await editSong(p, b); await audit(r.user.id, 'song.edited', p.id, { changed: Object.keys(b) }); await advance(p.id); } return { ok: true }; });
+  /** What the catalogues know about it. Nothing is changed: the user sees it first. */
+  app.get('/api/projects/:id/song/lookup', async (r) => { const p = await mine(r), b = z.object({ title: z.string().trim().min(1, 'Enter a song title.').max(200), artist: z.string().trim().max(200).default('') }).parse(r.query), s = (await one('SELECT version, duration_sec FROM songs WHERE id=$1', [p.song_id]))!; return lookUp({ title: b.title, artist: b.artist || undefined, version: s.version ?? undefined, durationSec: s.duration_sec ?? undefined }); });
   app.post('/api/projects/:id/source', async (r) => {
     const p = await mine(r); await files(r, async (f, name) => { await attachSource(p, f, name); });
     await audit(r.user.id, 'source.uploaded', p.id); await advance(p.id, { clear: true }); return { ok: true };
@@ -171,6 +179,8 @@ export function projectRoutes(app: FastifyInstance) {
     if (r.isMultipart()) out = await form(r, 12, (given, f) => takeFiles(p, given, f.cover ? Id.parse(f.cover) : undefined));
     else {
       const b = z.object({ urls: z.array(Link).min(1).max(4), lyricsUrl: Link.optional(), uploadId: z.string().regex(/^[a-z]{1,4}_[0-9a-z]{2,60}$/i).optional() }).parse(r.body); out = await importCovers(p, b.urls.map((url) => ({ url, lyricsUrl: b.lyricsUrl })));
+      const mute = b.lyricsUrl ? await q(`SELECT * FROM covers WHERE project_id=$1 AND version_no=ANY($2) AND words IS NULL AND status IN ('splitting','ready')`, [p.id, out.versions]) : [], words = mute.length ? await wordsAt(b.lyricsUrl!) : ''; // versions that came without their words
+      if (words) { for (const c of mute) await fillWords((await update('covers', c.id, { words }))!); await advance(p.id, { clear: true }); }
       if (b.uploadId) await q(`UPDATE assets SET meta=meta||$2 WHERE id=$1`, [p.source_asset_id, JSON.stringify({ aceId: b.uploadId })]); // next time the recording need not be sent to ACE Music again
     }
     await audit(r.user.id, 'cover.imported', p.id, out); return out;
@@ -200,6 +210,12 @@ export function projectRoutes(app: FastifyInstance) {
     if ((old?.version ?? 0) !== b.version) throw new UserError('These lyrics were changed on another device. Reload to see the newer text.', 409, 'conflict');
     const bump = old && old.body === b.body ? 0 : 1, ok = await one(`INSERT INTO lyrics (project_id,body,source,rights_note,reviewed) VALUES ($1,$2,$3,$4,true) ON CONFLICT (project_id) DO UPDATE SET body=$2, source=$3, rights_note=$4, reviewed=true, version=lyrics.version+$6, updated_at=now() WHERE lyrics.version=$5 RETURNING version`, [p.id, b.body, b.source, b.rightsNote || null, b.version, bump]);
     if (!ok) throw new UserError('These lyrics were changed on another device. Reload to see the newer text.', 409, 'conflict'); await audit(r.user.id, 'lyrics.saved', p.id, { source: b.source }); await advance(p.id, { clear: true }); return { version: ok.version };
+  });
+  /** Words from Claude: what the user dictated, or what Claude wrote for them. The user still has to read and confirm them. */
+  app.post('/api/projects/:id/lyrics/draft', async (r) => {
+    const p = await mine(r), b = z.object({ body: z.string().trim().min(1, 'The lyrics are empty.').max(20_000), replace: z.boolean().default(false) }).parse(r.body); if (!parseLyrics(b.body).length) throw new UserError('There are no sung lines in that text.');
+    const ok = await one(`INSERT INTO lyrics (project_id,body,source,reviewed) VALUES ($1,$2,'claude',false) ON CONFLICT (project_id) DO UPDATE SET body=$2, source='claude', rights_note=NULL, reviewed=false, version=lyrics.version+1, updated_at=now() WHERE $3 OR NOT lyrics.reviewed RETURNING version`, [p.id, b.body, b.replace]);
+    if (!ok) throw new UserError('This song has words that the user has checked already. Replace them only if the user asked for that.', 409, 'reviewed'); await audit(r.user.id, 'lyrics.drafted', p.id); await advance(p.id, { clear: true }); return { version: ok.version };
   });
   app.post('/api/projects/:id/lyrics/transcribe', async (r) => { await needApi(r); const p = await mine(r); if (!p.source_asset_id || !p.rights) throw new UserError('Add a recording and confirm your rights first.'); await enqueue({ type: 'describe', userId: r.user.id, projectId: p.id }); await emit(r.user.id, 'project', p.id); return { ok: true }; });
   app.post('/api/projects/:id/sync', async (r) => { const p = await mine(r); if (!p.cover_id || !(await one('SELECT 1 FROM lyrics WHERE project_id=$1', [p.id]))) throw new UserError('Approve an instrumental and add lyrics first.'); await enqueue({ type: 'sync', userId: r.user.id, projectId: p.id }); await advance(p.id, { clear: true }); return { ok: true }; });

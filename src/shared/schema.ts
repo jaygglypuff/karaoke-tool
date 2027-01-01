@@ -18,6 +18,12 @@ export const LinesSchema = z.array(z.object({
 export const RightsSchema = z.object({
   basis: z.enum(Object.keys(RIGHTS_BASIS) as [keyof typeof RIGHTS_BASIS, ...(keyof typeof RIGHTS_BASIS)[]]), confirmed: z.literal(true, { error: 'Tick the box to confirm your rights.' }), note: z.string().max(1000).default(''), credit: z.string().max(500).default(''),
 });
+const fact = (max: number) => z.string().trim().max(max).nullable().transform((v) => v || null);
+/** What can be changed about a song at any time. What is left out stays as it is. */
+export const SongEdit = z.object({
+  title: z.string().trim().min(1, 'Enter a song title.').max(200), artist: z.string().trim().max(200), album: fact(200), year: z.number().int().min(1000).max(2100).nullable(), version: fact(100), genre: fact(80),
+  writers: fact(300), about: fact(1000), links: z.array(z.url({ protocol: /^https?$/ }).max(500)).max(10),
+}).partial();
 export const SettingsSchema = z.object({
   preference: z.string().max(300), instruction: z.string().max(500), melodyRole: z.enum(['guide', 'lead', 'space']), referenceMode: z.enum(['score', 'audio']), lossless: z.enum(['flac', 'wav']).nullable(), wantsVideo: z.boolean(), detailed: z.boolean(), outputFolder: z.string().max(300),
 }).partial();

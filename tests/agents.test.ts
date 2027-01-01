@@ -17,16 +17,16 @@ beforeAll(async () => {
 afterAll(async () => { await s?.stop(); });
 // The first ones run at the same time on purpose: that is how the studio is used.
 const waiting = async (title: string, extra: object = {}) => { const { id } = await c.post('/api/projects', { song: { title, artist: 'Test Artist' }, confirmed: true, rights: RIGHTS, ...extra }); await c.upload(`/api/projects/${id}/source`, wav, 'a.wav'); await c.reach(id, 'awaiting_cover'); return id as string; };
-const status = (r: any) => r.versions.map((v: any) => v.status);
+const status = (r: any) => r.versions.map((v: any) => (['splitting', 'ready'].includes(v.status) ? 'arrived' : v.status));
 
 test.concurrent('two chats never make the same cover', async () => {
   const id = await waiting('Taken once'), a = await chat(s.url, access), b = await chat(s.url, access), both = await Promise.all([a('start_cover', { id }), b('start_cover', { id })]);
   expect(both.filter((x) => x.started)).toHaveLength(1); const won = both.find((x) => x.started), lost = both.find((x) => !x.started);
-  expect((await fetch(won.recording.url)).status).toBe(200); expect(won.arrangement.style).toMatch(/Instrumental/); expect(lost.recording).toBeUndefined(); expect(lost.why).toMatch(/another Claude chat/i);
+  expect((await fetch(won.recording.url)).status).toBe(200); expect(won.style).toMatch(/^Cinematic orchestral at 120 BPM/); expect(won.make).toMatch(/COVER/); expect(lost.recording).toBeUndefined(); expect(lost.why).toMatch(/another Claude chat/i);
   expect((await b('list_songs')).songs.map((x: any) => x.id)).not.toContain(id); const p = await c.reach(id, 'generating'); expect(p.status_note).toMatch(/Claude is making/); // the page says what is going on
   expect((await b('get_song', { id })).recording).toBeUndefined(); // reading about a song does not hand out what is needed to make it
   expect((await a('start_cover', { id, again: true })).started).toBe(true); // the chat that took it can carry on after an interruption
-  const d = await a('deliver_cover', { id, audio_urls: [`${HOST}/0.wav`] }); expect(status(d)).toEqual(['ready']); await c.reach(id, 'awaiting_review');
+  const d = await a('deliver_cover', { id, audio_urls: [`${HOST}/0.wav`] }); expect(status(d)).toEqual(['arrived']); await c.reach(id, 'awaiting_review');
   const more = await b('start_cover', { id }); expect(more.started).toBe(false); expect(more.why).toMatch(/already has/); // no second cover by accident either
 });
 
@@ -41,7 +41,7 @@ test.concurrent('a chat that gives up or vanishes frees the song', async () => {
 test.concurrent('one bad file does not stop the good one, in either order', async () => {
   const a = await chat(s.url, access);
   await Promise.all([[`${HOST}/page`, `${HOST}/2.wav`], [`${HOST}/3.wav`, `${HOST}/page`]].map(async (urls) => {
-    const id = await waiting(`Mixed ${urls[0].slice(-4)}`), d = await a('deliver_cover', { id, audio_urls: urls }); expect(status(d).sort()).toEqual(['failed', 'ready']); expect(d.versions.find((v: any) => v.status === 'failed').error).toMatch(/web page/);
+    const id = await waiting(`Mixed ${urls[0].slice(-4)}`), d = await a('deliver_cover', { id, audio_urls: urls }); expect(status(d).sort()).toEqual(['arrived', 'failed']); expect(d.versions.find((v: any) => v.status === 'failed').error).toMatch(/web page/);
     const p = await c.reach(id, 'awaiting_review'); expect(p.covers.find((x: any) => x.id === p.cover_id).status).toBe('ready');
   }));
 }, 60_000);
@@ -54,7 +54,7 @@ test.concurrent('when no file works, the song waits for Claude again with the re
 
 test.concurrent('a cover delivered to a paused song is fetched before its link expires', async () => {
   const id = await waiting('Paused'), a = await chat(s.url, access); await c.post('/api/projects/actions', { ids: [id], action: 'pause' }); await expect(a('start_cover', { id })).rejects.toThrow(/paused/);
-  expect(status(await a('deliver_cover', { id, audio_urls: [`${HOST}/4.wav`] }))).toEqual(['ready']); await until('paused again', async () => (await c.project(id)).status === 'paused'); await c.post('/api/projects/actions', { ids: [id], action: 'resume' }); await c.reach(id, 'awaiting_review');
+  expect(status(await a('deliver_cover', { id, audio_urls: [`${HOST}/4.wav`] }))).toEqual(['arrived']); await until('paused again', async () => (await c.project(id)).status === 'paused'); await c.post('/api/projects/actions', { ids: [id], action: 'resume' }); await c.reach(id, 'awaiting_review');
 });
 
 test.concurrent('adding songs twice keeps one of each, and one bad row does not lose the others', async () => {

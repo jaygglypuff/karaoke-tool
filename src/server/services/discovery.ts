@@ -1,4 +1,5 @@
 import { env } from '../env.ts';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { getJson, UserError } from '../util.ts';
 
 export interface Candidate {
@@ -53,9 +54,12 @@ const fromItunes = (r: any) => ({
   id: `itunes:${r.trackId}`, title: r.trackName, artist: r.artistName, album: r.collectionName, year: r.releaseDate ? +r.releaseDate.slice(0, 4) : undefined, durationSec: r.trackTimeMillis ? r.trackTimeMillis / 1000 : undefined,
   genre: r.primaryGenreName, artworkUrl: r.artworkUrl100?.replace('100x100', '600x600'), version: versionOf(`${r.trackName} ${/live|unplugged|acoustic|karaoke|tribute/i.test(r.collectionName ?? '') ? r.collectionName : ''}`), origin: 'Apple Music', url: r.trackViewUrl,
 });
+/** MusicBrainz answers one question a second, so they wait in line here. */
+let line: Promise<unknown> = Promise.resolve();
+const brainz = (path: string): Promise<any> => { const answer = line.then(() => getJson(`https://musicbrainz.org/ws/2/${path}`, { headers: { 'user-agent': 'KaraokeCoverStudio/1.0 (self-hosted application)' } }, 8000)); line = answer.then(() => {}, () => {}).then(() => sleep(env.test ? 10 : 1100)); return answer; };
 async function musicbrainz(query: Query): Promise<Omit<Candidate, 'score' | 'reasons'>[]> {
   const esc = (s: string) => `"${s.replace(/["\\]/g, ' ')}"`;
-  const j = await getJson(`https://musicbrainz.org/ws/2/recording?${new URLSearchParams({ query: `recording:${esc(query.title)}${query.artist ? ` AND artist:${esc(query.artist)}` : ''}`, fmt: 'json', limit: '15' })}`, { headers: { 'user-agent': 'KaraokeCoverStudio/1.0 (self-hosted application)' } }, 8000);
+  const j = await brainz(`recording?${new URLSearchParams({ query: `recording:${esc(query.title)}${query.artist ? ` AND artist:${esc(query.artist)}` : ''}`, fmt: 'json', limit: '15' })}`);
   return (j.recordings ?? []).map((r: any) => ({
     id: `mb:${r.id}`, title: r.title, artist: (r['artist-credit'] ?? []).map((a: any) => a.name + (a.joinphrase ?? '')).join(''), album: r.releases?.[0]?.title, year: r['first-release-date'] ? +r['first-release-date'].slice(0, 4) : undefined,
     durationSec: r.length ? r.length / 1000 : undefined, isrc: r.isrcs?.[0], version: versionOf(`${r.title} ${r.disambiguation ?? ''}`), origin: 'MusicBrainz', url: `https://musicbrainz.org/recording/${r.id}`,
@@ -66,6 +70,22 @@ export async function search(query: Query): Promise<{ candidates: Candidate[]; u
   const unavailable = names.filter((_, i) => res[i].status === 'rejected');
   if (unavailable.length === names.length) throw new UserError('The song catalogues are not answering right now. Try again in a minute, or upload your audio and type the details yourself.', 503, 'catalogue_down');
   return { candidates: rank(query, res.flatMap((r) => (r.status === 'fulfilled' ? r.value : []))), unavailable };
+}
+
+/** The people behind the song that was recorded: who wrote the music, then who wrote the words. */
+async function writersOf(recording: string): Promise<string> {
+  const j = await brainz(`recording/${recording}?inc=work-rels+work-level-rels+artist-rels&fmt=json`), by = (j.relations ?? []).flatMap((r: any) => r.work?.relations ?? []).filter((r: any) => r.artist?.name);
+  return [...new Set(['composer', 'writer', 'lyricist'].flatMap((role) => by.filter((r: any) => r.type === role).map((r: any) => r.artist.name as string)))].join(', ').slice(0, 300);
+}
+export interface Found { /** The catalogues that knew something. */ from: string[]; /** Those that did not answer. */ missing?: string[]; album?: string; year?: number; genre?: string; artworkUrl?: string; isrc?: string; writers?: string }
+/** What the catalogues know about a song. Only from recordings that clearly are this one, by this singer: nothing is better than something wrong. */
+export async function lookUp(query: Query): Promise<Found> {
+  const res = await Promise.allSettled([itunes(query), musicbrainz(query)]), [apple, mb] = res.map((r) => (r.status === 'fulfilled' ? r.value : [])), sure = rank(query, [...apple, ...mb]).filter((c) => c.score >= 0.9 && query.artist);
+  const first = [...sure].sort((a, b) => (a.year ?? 9999) - (b.year ?? 9999))[0], pick = <K extends 'genre' | 'artworkUrl' | 'isrc'>(k: K) => sure.find((c) => c[k])?.[k], out: Found = { from: [], album: first?.album, year: first?.year, genre: pick('genre'), artworkUrl: pick('artworkUrl'), isrc: pick('isrc') };
+  let lost = res[1].status === 'rejected'; const same = mb.filter((c) => query.artist && norm(c.title) === norm(query.title) && similar(c.artist, query.artist) > 0.85).slice(0, 3);
+  for (const c of same) { const w = await writersOf(c.id.slice(3)).catch(() => { lost = true; return ''; }); if (w) { out.writers = w; lost = false; break; } }
+  out.from = ['Apple Music', 'MusicBrainz'].filter((n) => sure.some((c) => c.origin === n) || (n === 'MusicBrainz' && out.writers)); const missing = [res[0].status === 'rejected' && 'Apple Music', lost && 'MusicBrainz'].filter((x) => !!x) as string[];
+  return { ...out, ...(missing.length ? { missing } : {}) };
 }
 
 export interface Resolved { platform: string; query: Query; candidates: Candidate[]; artworkUrl?: string; note?: string; directAudio?: boolean; exact?: boolean }

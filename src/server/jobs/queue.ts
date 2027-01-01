@@ -1,11 +1,11 @@
 import { one, q, tx, type Row, type Tx, pool } from '../db.ts';
 import { emit } from '../util.ts';
 
-/** io = mostly waiting on other services; cpu = analysis and rendering; voice = taking out a singer, which takes minutes and must not hold up the rest. */
-export const LANES: Record<string, 'io' | 'cpu' | 'voice'> = { identify: 'io', fetch_source: 'io', analyze: 'cpu', arrange: 'io', cover: 'io', split: 'voice', sync: 'cpu', render: 'cpu', preview: 'cpu', detail: 'io', describe: 'io', vocal_check: 'io', cloud: 'io', publish: 'io', clean: 'io' };
+/** io = mostly waiting on other services; cpu = analysis and rendering; voice = taking out a singer, which takes minutes and must not hold up the rest. Nobody waits for `research` and `clean`, so the pages do not show them. */
+export const LANES: Record<string, 'io' | 'cpu' | 'voice'> = { identify: 'io', research: 'io', fetch_source: 'io', analyze: 'cpu', arrange: 'io', cover: 'io', split: 'voice', sync: 'cpu', render: 'cpu', preview: 'cpu', detail: 'io', describe: 'io', vocal_check: 'io', cloud: 'io', publish: 'io', clean: 'io' };
 /** Jobs on the main production line. The others run beside it and never hold it up. */
 export const PIPELINE = ['identify', 'fetch_source', 'analyze', 'detail', 'arrange', 'cover', 'split', 'sync', 'render'];
-const ATTEMPTS: Record<string, number> = { identify: 5, split: 2, render: 3, cloud: 6, publish: 3, clean: 11 };
+const ATTEMPTS: Record<string, number> = { identify: 5, research: 5, split: 2, render: 3, cloud: 6, publish: 3, clean: 11 };
 export const LEASE = 60;
 
 /** Returns null when the same work is already queued or running. */

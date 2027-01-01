@@ -6,7 +6,8 @@ import { env } from '../env.ts';
 import { one, type Row } from '../db.ts';
 import { FatalError, sha256 } from '../util.ts';
 import { frameSize, timeline, type Design } from '../../shared/design.ts';
-import { KaraokeRenderer, type Show } from '../../shared/karaoke.ts';
+import { firstSung, KaraokeRenderer, type Show } from '../../shared/karaoke.ts';
+import { creditOf } from '../../shared/names.ts';
 import { toLocal } from './storage.ts';
 import { ffmpeg, probe } from './media.ts';
 import { loadFonts } from './fonts.ts';
@@ -16,10 +17,10 @@ const exists = (p: string) => access(p).then(() => true, () => false);
 const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);
 
 export async function loadShow(projectId: string, cover: Row, design: Design): Promise<Show> {
-  const p = (await one('SELECT s.title, s.artist FROM projects p JOIN songs s ON s.id=p.song_id WHERE p.id=$1', [projectId]))!;
+  const p = (await one('SELECT s.title, s.artist, s.writers FROM projects p JOIN songs s ON s.id=p.song_id WHERE p.id=$1', [projectId]))!;
   const sync = await one('SELECT lines FROM syncs WHERE cover_id=$1', [cover.id]);
   const a = await one('SELECT report, features FROM analyses WHERE asset_id=$1', [cover.mp3_asset_id]);
-  return { design, lines: sync?.lines ?? [], duration: cover.duration_sec, title: p.title, artist: p.artist, energy: a?.report.energy ?? [], chords: a?.report.chords ?? [], beats: a?.features.beats ?? [] };
+  return { design, lines: sync?.lines ?? [], duration: cover.duration_sec, title: p.title, artist: p.artist, credit: creditOf(p), energy: a?.report.energy ?? [], chords: a?.report.chords ?? [], beats: a?.features.beats ?? [] };
 }
 async function mediaFor(userId: string, d: Design, dir: string) {
   const get = async (id: string | null) => (id ? one('SELECT * FROM assets WHERE id=$1 AND user_id=$2', [id, userId]) : undefined);
@@ -33,7 +34,7 @@ async function mediaFor(userId: string, d: Design, dir: string) {
 export async function renderVideo(o: { renderId: string; userId: string; show: Show; audio: Row; preview?: boolean; onProgress: (p: number) => Promise<void>; signal: AbortSignal }): Promise<{ file: string; dir: string; total: number }> {
   const { show } = o, d = show.design, full = frameSize(d.aspect, d.resolution), k = o.preview ? 480 / Math.min(...full) : 1;
   const size: [number, number] = o.preview ? [even(full[0] * k), even(full[1] * k)] : full, tl = timeline(d, show.duration);
-  const first = show.lines.find((l) => l.start !== null)?.start ?? 0, begin = o.preview ? Math.max(0, tl.songStart + first - 3) : 0, length = o.preview ? Math.min(25, tl.total - begin) : tl.total;
+  const first = firstSung(show.lines), begin = o.preview ? Math.max(0, tl.songStart + first - 3) : 0, length = o.preview ? Math.min(25, tl.total - begin) : tl.total;
   const dir = join(env.dataDir, 'work', o.renderId); await mkdir(dir, { recursive: true });
   const media = await mediaFor(o.userId, d, dir), audio = await toLocal(o.audio, dir), F0 = Math.round(begin * d.fps), F1 = F0 + Math.round(length * d.fps), step = d.fps * 15;
   const segs: { from: number; to: number; out: string }[] = [];

@@ -2,6 +2,7 @@ import { openAsBlob } from 'node:fs';
 import { z } from 'zod';
 import type { Row } from '../db.ts';
 import { update } from '../db.ts';
+import { creditOf } from '../../shared/names.ts';
 import { FatalError, HttpError, unseal, getJson } from '../util.ts';
 import { accessToken, META_VIDEO, type Tokens } from './oauth.ts';
 
@@ -24,7 +25,7 @@ export function draftMetadata(song: Row, cover: Row, prompt: Row | undefined, ri
   const title = `${song.title}${song.artist ? ` – ${song.artist}` : ''} (Karaoke Instrumental Cover)`.slice(0, 100), dir = prompt?.name ? `${prompt.name} arrangement` : 'New arrangement';
   return {
     title, categoryId: '10', visibility: 'private', playlist: 'Karaoke covers', madeForKids: false,
-    description: [`Karaoke version of "${song.title}"${song.artist ? `, originally performed by ${song.artist}` : ''}.`, `${dir}, ${Math.floor(cover.duration_sec / 60)}:${String(Math.floor(cover.duration_sec % 60)).padStart(2, '0')}.`, '', 'The instrumental was generated with ACE Music and the video was made in Karaoke Cover Studio.', rights?.credit ? `\n${rights.credit}` : ''].join('\n').trim(),
+    description: [`Karaoke version of "${song.title}"${song.artist ? `, originally performed by ${song.artist}${song.album || song.year ? ` (${[song.album, song.year].filter(Boolean).join(', ')})` : ''}` : ''}.`, ...(song.writers ? [`${creditOf(song)}.`] : []), ...(song.about ? ['', song.about, ''] : []), `${dir}, ${Math.floor(cover.duration_sec / 60)}:${String(Math.floor(cover.duration_sec % 60)).padStart(2, '0')}.`, '', 'The instrumental was generated with ACE Music and the video was made in Karaoke Cover Studio.', rights?.credit ? `\n${rights.credit}` : ''].join('\n').trim(),
     tags: [...new Set([song.title, song.artist, `${song.title} karaoke`, 'karaoke', 'instrumental', 'karaoke with lyrics', 'sing along', song.genre, prompt?.name].filter(Boolean).map((t: string) => t.toLowerCase().slice(0, 60)))],
   };
 }

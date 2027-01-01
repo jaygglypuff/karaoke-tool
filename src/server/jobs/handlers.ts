@@ -1,4 +1,4 @@
-import { open, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { insert, one, q, update, type Row } from '../db.ts';
 import { FatalError, notify, safeName, usage } from '../util.ts';
@@ -10,17 +10,17 @@ import { peaks } from '../../shared/pcm.ts';
 import { coverName, karaokeName, sungName, videoTag, withoutExt } from '../../shared/names.ts';
 import { layout, type FileOf } from '../../shared/package.ts';
 import { worst } from '../../shared/quality.ts';
-import { clearWinner, resolveUrl, search, STREAMING, type Candidate, type Query } from '../services/discovery.ts';
+import { clearWinner, lookUp, resolveUrl, search, STREAMING, type Candidate, type Query } from '../services/discovery.ts';
 import { arrange } from '../services/arrange.ts';
 import { aceAccount, download, ensureUpload, runAce, type Capability } from '../services/ace.ts';
 import { midiNotes, synchronize, type Note } from '../../shared/sync.ts';
 import { cleanRender, loadShow, renderVideo, thumbnail } from '../services/render.ts';
 import { layStems, takeApart, timeOnSinger } from '../services/voice.ts';
+import { wordsAt, wordsIn } from '../services/words.ts';
 import { openDrive } from '../services/cloud.ts';
 import { uploadFacebook, uploadYouTube } from '../services/publish.ts';
-import { keepCues, parseLyrics, sungWords } from '../../shared/lyrics.ts';
+import { keepCues, parseLyrics } from '../../shared/lyrics.ts';
 import { fullDesign } from '../../shared/design.ts';
-import { readId3, tagSize } from '../../shared/id3.ts';
 import { fillWords, type ProjectSettings, type Stems } from './pipeline.ts';
 
 import type { Report } from '../../shared/types.ts';
@@ -65,6 +65,13 @@ export const handlers: Record<string, Handler> = {
     const win = exact ? candidates[0] : clearWinner(candidates, query);
     await update('songs', s.id, { candidates, external: { ...s.external, searched: true, unavailable }, ...(win ? { title: win.title, artist: win.artist, album: win.album ?? s.album, year: win.year ?? s.year, genre: win.genre ?? s.genre, duration_sec: win.durationSec ?? null, artwork_url: win.artworkUrl ?? s.artwork_url, isrc: win.isrc ?? null, version: win.version, confirmed_at: new Date() } : {}) });
     if (win) await q('UPDATE projects SET name=$2 WHERE id=$1', [p.id, `${win.artist} - ${win.title}`]);
+  },
+
+  /** Fills in what is not known about a song yet. What the user wrote stays, and a song never fails because of it. */
+  async research(c) {
+    const p = await load(c), s = await songOf(p), src = await assetOf(p.source_asset_id), f = await lookUp({ title: s.title, artist: s.artist || undefined, version: s.version ?? undefined, durationSec: s.duration_sec ?? src?.duration_sec ?? undefined });
+    await q('UPDATE songs SET album=coalesce(album,$4), year=coalesce(year,$5), genre=coalesce(genre,$6), artwork_url=coalesce(artwork_url,$7), isrc=coalesce(isrc,$8), writers=coalesce(writers,$9) WHERE id=$1 AND title=$2 AND artist=$3', [s.id, s.title, s.artist, f.album ?? null, f.year ?? null, f.genre ?? null, f.artworkUrl ?? null, f.isrc ?? null, f.writers ?? null]);
+    if (f.missing && c.job.attempts < c.job.max_attempts) throw new Error(`${f.missing.join(' and ')} did not answer`);
   },
 
   async fetch_source(c) {
@@ -238,17 +245,13 @@ async function byHarmony(p: Row, cv: Row, ly: Row) {
   const src = (await one('SELECT a.duration_sec, n.features, n.detailed FROM assets a JOIN analyses n ON n.asset_id=a.id WHERE a.id=$1', [cv.source_asset_id ?? p.source_asset_id]))!; await analyzeAsset((await assetOf(cv.mp3_asset_id))!);
   const dst = (await one('SELECT features FROM analyses WHERE asset_id=$1', [cv.mp3_asset_id]))!; return synchronize({ lyrics: ly.body, source: { ...src.features, duration: src.duration_sec }, target: { ...dst.features, duration: cv.duration_sec }, notes: src.detailed?.notes });
 }
-/** The words that ACE Music writes into an MP3, if there are any. */
-async function wordsIn(file: string): Promise<string> {
-  const f = await open(file); try { const head = Buffer.alloc(10); await f.read(head, 0, 10, 0); const tag = Buffer.alloc(Math.min(tagSize(head), 16 * 2 ** 20)); await f.read(tag, 0, tag.length, 0); const t = sungWords(readId3(tag).lyrics ?? ''); return parseLyrics(t).length ? t : ''; } finally { await f.close(); }
-}
 /** A cover that Claude or the user hands in, with its singer or without. The file itself is kept until the version is finished, so its link is needed only once. */
 async function importCover(c: Ctx, p: Row, cv: Row) {
   await c.say(0.1, 'Fetching the cover'); const held = await assetOf(cv.import.assetId), link = cv.import.lyricsUrl as string | undefined;
   await withTemp(async (dir) => {
     const raw = held ? await toLocal(held, dir) : join(dir, 'in'); if (!held) { if (!cv.import.url) throw new FatalError('The file for this version is gone. Add it again.'); await fetchTo(cv.import.url, raw); }
     const i = await identifyAudio(raw), copy = join(dir, 'sung.mp3'), meta = { coverId: cv.id, version: cv.version_no }, save = (kind: string, file: string, filename: string, mime: string) => saveAsset({ userId: p.user_id, projectId: p.id, kind, file, filename, mime, duration: i.duration, meta }); await c.say(0.5, 'Making a copy to listen to');
-    let words = await wordsIn(raw); for (let n = 1; link && !words && n <= 3; n++) try { const f = join(dir, 'words'); await fetchTo(link, f); words = await wordsIn(f); break; } catch { await new Promise((r) => setTimeout(r, 1000 * n)); } // the song is worth more than its words: without them it still goes on
+    let words = await wordsIn(raw); for (let n = 1; link && !words && n <= 3; n++) try { words = await wordsAt(link); break; } catch { await new Promise((r) => setTimeout(r, 1000 * n)); } // the song is worth more than its words: without them it still goes on
     await ffmpeg(['-loglevel', 'error', '-y', '-i', raw, '-vn', '-map_metadata', '-1', '-c:a', 'libmp3lame', '-b:a', '320k', copy]); const kept = held ?? (await save('import', raw, `import${i.ext}`, i.mime)), sung = await save('sung', copy, `${sungName((await songOf(p)) as any, cv.version_no)}.mp3`, 'audio/mpeg');
     await inTx(async (t) => { const now = (await update('covers', cv.id, { status: 'splitting', sung_asset_id: sung.id, words: words || null, duration_sec: i.duration, import: { ...cv.import, assetId: kept.id } }, t))!; await fillWords(now, t); await enqueueSplit(p, cv.id, (await one('SELECT cover_id FROM projects WHERE id=$1', [p.id], t))!.cover_id !== cv.id, t); });
   });

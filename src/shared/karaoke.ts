@@ -8,6 +8,8 @@ export interface Surface { width: number; height: number; getContext(k: '2d'): a
 export type MakeCanvas = (w: number, h: number) => Surface;
 export interface Show { design: Design; lines: Line[]; duration: number; title: string; artist: string; /** Who wrote the song, for the small line on the title screen. */ credit?: string; energy: number[]; chords: { start: number; end: number; chord: string }[]; beats: number[] }
 export interface Media { background?: any; logo?: any }
+/** When the singing starts. */
+export const firstSung = (lines: Line[]) => lines.find((l) => l.start !== null && !l.cue)?.start ?? 0;
 
 const clamp = (v: number, a = 0, b = 1) => Math.max(a, Math.min(b, v));
 const ease = (x: number) => { x = clamp(x); return x * x * (3 - 2 * x); };
