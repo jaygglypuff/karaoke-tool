@@ -1,11 +1,11 @@
 import { one, q, tx, insert, update, type Row, type Tx } from '../db.ts';
 import { emit, notify, UserError } from '../util.ts';
 import { NEEDS_YOU, type Status } from '../../shared/types.ts';
-import { defaultDesign, type Design } from '../../shared/design.ts';
+import { defaultDesign, fullDesign, type Design } from '../../shared/design.ts';
 import { aceCaption } from '../../shared/arrange.ts';
 import { timingProblems } from '../../shared/lyrics.ts';
 import { aceAccount } from '../services/ace.ts';
-import { enqueue, PIPELINE } from './queue.ts';
+import { discard, enqueue, enqueueSplit, PIPELINE } from './queue.ts';
 import { nextStep, type Snapshot } from '../../shared/next-step.ts';
 
 export interface ProjectSettings { preference?: string; instruction?: string; melodyRole?: 'guide' | 'lead' | 'space'; referenceMode?: 'score' | 'audio'; lossless?: 'flac' | 'wav' | null; wantsVideo?: boolean; detailed?: boolean; sourceUrl?: string; sourceNote?: string; outputFolder?: string; skipIdentify?: boolean }
@@ -18,7 +18,7 @@ async function snapshot(p: Row, c: Tx): Promise<Snapshot & { design?: Row; cover
   const ly = await one('SELECT version, reviewed FROM lyrics WHERE project_id=$1', [p.id], c);
   const sync = cover ? await one('SELECT lyrics_version FROM syncs WHERE cover_id=$1', [cover.id], c) : undefined;
   const rn = cover ? await one(`SELECT status FROM renders WHERE cover_id=$1 AND kind='full' ORDER BY created_at DESC LIMIT 1`, [cover.id], c) : undefined;
-  const jobs = await q(`SELECT type,status,error FROM jobs WHERE project_id=$1 AND type=ANY($2) AND status IN ('queued','running','failed') ORDER BY created_at DESC LIMIT 5`, [p.id, PIPELINE], c);
+  const jobs = (await q(`SELECT type,status,error,payload->>'coverId' AS cover FROM jobs WHERE project_id=$1 AND type=ANY($2) AND status IN ('queued','running','failed') ORDER BY created_at DESC LIMIT 20`, [p.id, PIPELINE], c)).filter((j) => !j.cover || !p.cover_id || j.cover === p.cover_id); // work on another version does not hold the song up
   const live = jobs.find((j) => j.status !== 'failed'), failed = jobs.find((j) => j.status === 'failed');
   return {
     paused: p.paused, cancelled: p.cancelled, auto: p.auto, api: !!(await aceAccount(p.user_id, c)), song: { confirmed: !!s.confirmed_at, candidates: s.candidates.length, searched: !!s.external.searched },
@@ -45,7 +45,7 @@ export async function advance(projectId: string, opts: { clear?: boolean } = {})
         let payload: object = {};
         if (step.enqueue === 'cover') { const cv = p.cover_id && s.cover?.status === 'queued' ? s.coverRow! : await newCover(p, p.prompt_id, c); p.cover_id = cv.id; payload = { coverId: cv.id }; }
         if (step.enqueue === 'render') payload = { renderId: (await newRender(p, 'full', c)).id };
-        await enqueue({ type: step.enqueue, userId: p.user_id, projectId, payload }, c);
+        if (step.enqueue === 'split') await enqueueSplit(p, p.cover_id, false, c); else await enqueue({ type: step.enqueue, userId: p.user_id, projectId, payload }, c);
       }
       const changed = p.status !== step.status;
       await c.query('UPDATE projects SET status=$2, status_note=$3, updated_at=CASE WHEN $4 THEN now() ELSE updated_at END WHERE id=$1', [projectId, step.status, step.note ?? null, changed]);
@@ -92,28 +92,49 @@ export async function releaseCover(projectId: string, problem?: string) {
 export async function releaseForgotten(): Promise<string[]> {
   const gone = (await q(`UPDATE projects SET making_since=NULL, making_until=NULL, maker_note='Claude started this cover but did not deliver it.' WHERE making_until<now() RETURNING id`)).map((x) => x.id); for (const id of gone) await advance(id); return gone;
 }
-/** Takes finished instrumentals made outside the studio. Each becomes a version; an approved one stays in use until the user picks another. */
-export async function importCovers(p: Row, items: { url?: string; assetId?: string }[]): Promise<{ versions: number[] }> {
+/** What another program made of a version: the music, and the singer if that file came too. `late` is how many seconds a file lies behind the song. */
+export interface Stems { music: { asset: string; late: number }; voice?: { asset: string; late: number } }
+/** A cover as it is handed in. `lyricsUrl` is an MP3 that carries its words. */
+export interface Delivery { url?: string; assetId?: string; lyricsUrl?: string; stems?: Stems }
+/** Takes covers made outside the studio. Each becomes a version; an approved one stays in use until the user picks another. */
+export async function importCovers(p: Row, items: Delivery[]): Promise<{ versions: number[] }> {
   if (!p.source_asset_id || !p.rights) throw new UserError('Add a recording and confirm your rights first.'); if (!p.prompt_id) throw new UserError('This song is still being analyzed. Try again in a minute.');
   const bare = (u: string) => u.split('?')[0], versions = await tx(async (c) => {
     await lock(p.id, c); const now = (await one('SELECT * FROM projects WHERE id=$1', [p.id], c))!, current = now.cover_id ? await one('SELECT * FROM covers WHERE id=$1', [now.cover_id], c) : undefined;
     const had = await q(`SELECT version_no, import FROM covers WHERE project_id=$1 AND origin='import' AND status<>'failed'`, [p.id], c), out: number[] = []; let first: string | null = null;
     for (const i of items) {
       const same = i.url && had.find((h) => h.import.url && bare(h.import.url) === bare(i.url!)); if (same) { out.push(same.version_no); continue; } // the same delivery sent twice
-      const cv = await newCover({ ...now }, now.prompt_id, c); await update('covers', cv.id, { origin: 'import', import: i }, c); await enqueue({ type: 'cover', userId: p.user_id, projectId: p.id, payload: { coverId: cv.id, inflight: true }, dedupe: `cover:${cv.id}` }, c); first ??= cv.id; out.push(cv.version_no); had.push({ version_no: cv.version_no, import: i });
+      const cv = await newCover({ ...now }, now.prompt_id, c), fetch = !!(i.url || i.assetId); await update('covers', cv.id, { origin: 'import', import: i, ...(fetch ? {} : { status: 'splitting' }) }, c); // the two parts alone are put together at once
+      if (fetch) await enqueue({ type: 'cover', userId: p.user_id, projectId: p.id, payload: { coverId: cv.id, inflight: true }, dedupe: `cover:${cv.id}` }, c); else await enqueueSplit(p, cv.id, !!first, c); first ??= cv.id; out.push(cv.version_no); had.push({ version_no: cv.version_no, import: i });
     }
     await c.query('UPDATE projects SET cover_id=$2, making_since=NULL, making_until=NULL, maker_note=NULL WHERE id=$1', [p.id, current && (current.approved_at || !first) ? current.id : first ?? now.cover_id]); return out;
   });
   await advance(p.id, { clear: true }); return { versions };
 }
+/** Puts the music of another program into a version that is there already. Until it is ready, and if it cannot be used, the version keeps what it has. */
+export async function exchangeMusic(p: Row, version: number, stems: Stems): Promise<void> {
+  await tx(async (c) => {
+    await lock(p.id, c); const cv = (await one('SELECT * FROM covers WHERE project_id=$1 AND version_no=$2', [p.id, version], c))!;
+    if (await one(`SELECT 1 FROM jobs WHERE project_id=$1 AND type IN ('render','preview') AND status IN ('queued','running')`, [p.id], c)) throw new UserError('A video is being made with the music of this song. Add the files when it is finished.', 409, 'busy');
+    await c.query(`UPDATE jobs SET status='dismissed', finished_at=now() WHERE type='split' AND payload->>'coverId'=$1 AND status IN ('queued','running')`, [cv.id]); await dropStems(cv, c);
+    await update('covers', cv.id, { status: 'splitting', error: null, import: { ...cv.import, stems } }, c); await enqueueSplit(p, cv.id, cv.id !== (await one('SELECT cover_id FROM projects WHERE id=$1', [p.id], c))!.cover_id, c);
+  });
+  await advance(p.id, { clear: true });
+}
+const dropStems = async (cv: Row, c: Tx) => { const s = cv.import?.stems as Stems | undefined; if (s) await discard(await q(`DELETE FROM assets WHERE kind='import' AND id=ANY($1) RETURNING storage_key, user_id`, [[s.music.asset, s.voice?.asset].filter(Boolean)], c), c); };
+/** The words that came with a version, for a song that has none a person has checked. */
+export const fillWords = (cv: Row, c?: Tx) => q(`INSERT INTO lyrics (project_id,body,source,reviewed) SELECT $1::uuid,$2::text,'sung',false WHERE $2<>''
+  ON CONFLICT (project_id) DO UPDATE SET body=$2, source='sung', rights_note=NULL, version=lyrics.version+1, updated_at=now() WHERE NOT lyrics.reviewed AND lyrics.body<>$2 AND EXISTS (SELECT 1 FROM projects WHERE id=$1 AND cover_id=$3)`, [cv.project_id, cv.words ?? '', cv.id], c);
+/** A version that failed goes on from where it stopped: what was fetched is not fetched again. */
+export const restartCover = (cv: Row) => update('covers', cv.id, { status: cv.sung_asset_id || (cv.import?.stems && !cv.import.assetId && !cv.import.url) ? 'splitting' : 'queued', error: null });
 export async function approveCover(coverId: string, by: string, c?: Tx) {
   await q('UPDATE covers SET approved_at=now(), approved_by=$2 WHERE id=$1 AND approved_at IS NULL', [coverId, by], c);
 }
 export async function designFor(projectId: string, userId: string, c?: Tx): Promise<{ doc: Design; version: number }> {
   const d = await one('SELECT doc, version FROM designs WHERE project_id=$1', [projectId], c);
-  if (d) return d as any;
+  if (d) return { doc: fullDesign(d.doc), version: d.version };
   const prefs = (await one('SELECT prefs FROM users WHERE id=$1', [userId], c))?.prefs;
-  return { doc: prefs?.design ?? defaultDesign, version: 0 };
+  return { doc: prefs?.design ? fullDesign(prefs.design) : defaultDesign, version: 0 };
 }
 export async function newRender(p: Row, kind: 'full' | 'preview', c?: Tx) {
   const { doc } = await designFor(p.id, p.user_id, c);
@@ -121,8 +142,8 @@ export async function newRender(p: Row, kind: 'full' | 'preview', c?: Tx) {
 }
 /** Starts a video if the song is ready for one. Otherwise it says what is missing. */
 export async function startVideo(p: Row, kind: 'full' | 'preview'): Promise<string> {
-  const y = p.cover_id && (await one('SELECT s.lines, c.duration_sec, c.approved_at FROM syncs s JOIN covers c ON c.id=s.cover_id WHERE c.id=$1', [p.cover_id])), type = kind === 'full' ? 'render' : 'preview';
-  if (!y?.approved_at) throw new UserError('Approve an instrumental and synchronize the lyrics first.'); const bad = timingProblems(y.lines, y.duration_sec); if (kind === 'full' && bad.length) throw new UserError(`Fix the timing first: ${bad.join('; ')}.`);
+  const y = p.cover_id && (await one('SELECT s.lines, c.duration_sec, c.approved_at, c.status FROM syncs s JOIN covers c ON c.id=s.cover_id WHERE c.id=$1', [p.cover_id])), type = kind === 'full' ? 'render' : 'preview';
+  if (!y?.approved_at) throw new UserError('Approve an instrumental and synchronize the lyrics first.'); if (y.status !== 'ready') throw new UserError('The music of this version is just being exchanged. Try again when it is ready.'); const bad = timingProblems(y.lines, y.duration_sec); if (kind === 'full' && bad.length) throw new UserError(`Fix the timing first: ${bad.join('; ')}.`);
   const id = await tx(async (c) => {
     await lock(p.id, c); if (await one(`SELECT 1 FROM jobs WHERE project_id=$1 AND type=$2 AND status IN ('queued','running')`, [p.id, type], c)) throw new UserError('A render is already running.', 409, 'busy');
     const rn = await newRender(p, kind, c); await enqueue({ type, userId: p.user_id, projectId: p.id, payload: { renderId: rn.id } }, c); return rn.id as string;
@@ -133,8 +154,12 @@ export const tryVideo = (p: Row) => startVideo(p, 'full').then(() => true, (e) =
 /** Called when a pipeline job has failed for good. */
 export async function onJobFailed(job: Row, error: string) {
   if (job.payload.coverId) {
-    const cv = await one(`UPDATE covers SET status='failed', error=$2 WHERE id=$1 AND status<>'ready' RETURNING origin`, [job.payload.coverId, error]);
-    if (cv?.origin === 'import') { // the version carries the error; the song itself goes on with another delivered file, if there is one
+    const kept = job.type === 'split' && (await tx(async (c) => { // other music for a finished version: that one goes on with what it had
+      await lock(job.project_id, c); const cv = await one(`SELECT * FROM covers WHERE id=$1 AND status='splitting' AND mp3_asset_id IS NOT NULL`, [job.payload.coverId], c); if (!cv) return null;
+      const { stems: _s, ...rest } = cv.import ?? {}; await dropStems(cv, c); await update('covers', cv.id, { status: 'ready', import: rest }, c); await notify(job.user_id, 'task_failed', `The files for version ${cv.version_no} could not be used`, error, job.project_id, c); return cv;
+    }));
+    const cv = !kept && (await one(`UPDATE covers SET status='failed', error=$2 WHERE id=$1 AND status<>'ready' RETURNING origin`, [job.payload.coverId, error]));
+    if (kept || (cv && (cv.origin === 'import' || job.type === 'split'))) { // the version carries the error; the song itself goes on with another delivered file, if there is one
       await q(`UPDATE jobs SET status='dismissed' WHERE id=$1 AND status='failed'`, [job.id]);
       await q(`UPDATE projects SET cover_id=x.id FROM (SELECT id FROM covers WHERE project_id=$1 AND status<>'failed' ORDER BY status='ready' DESC, version_no LIMIT 1) x WHERE projects.id=$1 AND projects.cover_id=$2`, [job.project_id, job.payload.coverId]);
     }
@@ -148,7 +173,7 @@ export async function retry(p: Row) {
   const cv = p.cover_id ? await one('SELECT * FROM covers WHERE id=$1', [p.cover_id]) : undefined;
   if (cv?.status === 'failed') {
     const t = await one(`SELECT status FROM ace_tasks WHERE purpose='cover' AND ref_id=$1 ORDER BY created_at DESC LIMIT 1`, [cv.id]);
-    if (t?.status === 'failed') await tx((c) => newCover(p, cv.prompt_id, c)); else await update('covers', cv.id, { status: 'queued', error: null });
+    if (t?.status === 'failed') await tx((c) => newCover(p, cv.prompt_id, c)); else await restartCover(cv);
   }
   await q(`UPDATE renders SET status='superseded' WHERE project_id=$1 AND status='failed'`, [p.id]);
   const last = await one(`SELECT type FROM jobs WHERE project_id=$1 AND status='failed' AND type=ANY($2) ORDER BY created_at DESC LIMIT 1`, [p.id, PIPELINE]);

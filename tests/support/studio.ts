@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 import pg from 'pg';
 import { fakeAce } from './fake-ace.ts';
 import { fakeServices } from './fake-services.ts';
+import { tinyModels } from './tiny-models.ts';
 
 const ROOT = resolve(import.meta.dirname, '../..'), ADMIN = process.env.TEST_DATABASE_URL ?? 'postgres://kcs:kcs@localhost:5432/postgres';
 const freePort = () => new Promise<number>((r) => { const s = createServer().listen(0, () => { const p = (s.address() as any).port; s.close(() => r(p)); }); });
@@ -30,7 +31,7 @@ export class Client {
 export async function startStudio(extra: Record<string, string> = {}, o: { bucket?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'kcs-test-')), name = `kcs_test_${process.pid}_${Math.random().toString(36).slice(2, 8)}`, port = await freePort(), admin = new pg.Client({ connectionString: ADMIN }); await admin.connect(); await admin.query(`CREATE DATABASE ${name}`);
   const dbUrl = Object.assign(new URL(ADMIN), { pathname: `/${name}` }).href, ace = await fakeAce(dir), net = await fakeServices(), kids = new Set<ChildProcess>(), out: string[] = [];
-  const env = { PATH: process.env.PATH!, HOME: process.env.HOME!, NODE_ENV: 'test', DATABASE_URL: dbUrl, APP_SECRET: 'test-secret-test-secret-test-secret-1234', APP_URL: `http://127.0.0.1:${port}`, PORT: String(port), DATA_DIR: join(dir, 'data'), ACE_API_BASE_URL: ace.url, ACE_API_KEY: 'ace_test_key', FAKE_NET: net.url, GOOGLE_CLIENT_ID: 'gid', GOOGLE_CLIENT_SECRET: 'gsecret', ALLOW_PRIVATE_S3: 'true', WORKER_CPU: '2', RENDER_PROCESSES: '2', ...(o.bucket ? { S3_BUCKET: 'bucket', S3_ENDPOINT: net.url, S3_REGION: 'auto', S3_ACCESS_KEY_ID: 'key', S3_SECRET_ACCESS_KEY: 'secret' } : {}), ...extra };
+  const env = { PATH: process.env.PATH!, HOME: process.env.HOME!, NODE_ENV: 'test', DATABASE_URL: dbUrl, APP_SECRET: 'test-secret-test-secret-test-secret-1234', APP_URL: `http://127.0.0.1:${port}`, PORT: String(port), DATA_DIR: join(dir, 'data'), MODELS_DIR: tinyModels(join(dir, 'models')), VOICE_THREADS: '2', ACE_API_BASE_URL: ace.url, ACE_API_KEY: 'ace_test_key', FAKE_NET: net.url, GOOGLE_CLIENT_ID: 'gid', GOOGLE_CLIENT_SECRET: 'gsecret', ALLOW_PRIVATE_S3: 'true', WORKER_CPU: '2', RENDER_PROCESSES: '2', ...(o.bucket ? { S3_BUCKET: 'bucket', S3_ENDPOINT: net.url, S3_REGION: 'auto', S3_ACCESS_KEY_ID: 'key', S3_SECRET_ACCESS_KEY: 'secret' } : {}), ...extra };
   const run = (entry: string) => { const k = spawn(process.execPath, ['--import', 'tsx', '--import', join(ROOT, 'tests/support/fake-net.ts'), join(ROOT, entry)], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] }); kids.add(k); k.on('exit', () => kids.delete(k)); for (const s of [k.stdout!, k.stderr!]) s.on('data', (d) => { out.push(String(d)); if (process.env.DEBUG) process.stderr.write(d); }); return k; };
   const url = `http://127.0.0.1:${port}`; let api: ChildProcess; const startApi = async () => { api = run('src/server/main.ts'); await until('the API', async () => (await fetch(`${url}/healthz`)).ok, 30).catch((e) => { throw new Error(`${e.message}\n${out.join('')}`); }); }; await startApi();
   const db = new pg.Pool({ connectionString: dbUrl }); db.on('error', () => {});

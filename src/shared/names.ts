@@ -4,6 +4,7 @@ export const safeName = (s: string, max = 120) =>
 interface Named { title: string; artist?: string | null }
 const by = (s: Named) => `${s.artist ? `${s.artist} - ` : ''}${s.title}`;
 export const coverName = (s: Named, version: number) => safeName(`${by(s)} - Instrumental Cover`) + (version > 1 ? ` v${version}` : '');
+export const sungName = (s: Named, version: number) => safeName(`${by(s)} - Sung Cover`) + (version > 1 ? ` v${version}` : '');
 export const karaokeName = (s: Named) => safeName(`${by(s)} - Karaoke`);
 export const videoTag = (d: { resolution: string; aspect: string }, preview: boolean) => (preview ? ' preview' : ` ${d.resolution}${d.aspect === '16:9' ? '' : ` ${d.aspect.replace(':', 'x')}`}`);
 export const withoutExt = (name: string) => name.replace(/\.[a-z0-9]{1,5}$/i, '');

@@ -54,7 +54,7 @@ async function lane(name: string, size: number) {
 async function housekeeping() {
   while (!stopping) {
     try {
-      for (const j of await recover()) { log({ level: 'warn', job: j.id, outcome: 'recovered after lost worker' }); if (j.project_id) await advance(j.project_id); }
+      for (const j of await recover()) { log({ level: 'warn', job: j.id, outcome: 'recovered after lost worker' }); if (j.status === 'failed') await onJobFailed(j, j.error); if (j.project_id) await advance(j.project_id); }
       for (const id of await releaseForgotten()) log({ level: 'warn', project: id, outcome: 'cover started in a chat but never delivered' });
       // A project that should be moving but has no job (a crash between two commits) is picked up again.
       for (const p of await q(`SELECT p.id FROM projects p WHERE NOT p.paused AND NOT p.cancelled AND p.making_until IS NULL AND p.status IN ('waiting','researching','analyzing','generating','synchronizing','rendering') AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.project_id=p.id AND j.status IN ('queued','running') AND j.type=ANY($1)) LIMIT 50`, [PIPELINE])) await advance(p.id);
@@ -71,6 +71,6 @@ assertEnv();
 if (process.env.RUN_MIGRATIONS !== 'false') await migrate();
 process.on('SIGTERM', stop); process.on('SIGINT', stop);
 log({ outcome: 'started', io: env.workerIo, cpu: env.workerCpu, renderProcesses: env.renderProcesses });
-await Promise.all([lane('io', env.workerIo), lane('cpu', env.workerCpu), housekeeping()]);
+await Promise.all([lane('io', env.workerIo), lane('cpu', env.workerCpu), lane('voice', 1), housekeeping()]);
 await pool.end();
 process.exit(0);

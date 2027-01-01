@@ -1,5 +1,5 @@
 export interface Word { text: string; start: number; end: number }
-export type TimingOrigin = 'provided' | 'melody' | 'estimated' | 'manual';
+export type TimingOrigin = 'provided' | 'melody' | 'estimated' | 'manual' | 'voice';
 export interface Line {
   id: string;
   text: string;
@@ -7,6 +7,8 @@ export interface Line {
   start: number | null;
   end: number | null;
   words: Word[];
+  /** The name of a part without singing, such as "Interlude": shown, but not sung. */
+  cue?: boolean;
   origin: TimingOrigin;
   confidence: number;
 }

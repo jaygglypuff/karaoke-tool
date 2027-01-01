@@ -10,13 +10,13 @@ import { audit, emit, safeName, UserError } from '../util.ts';
 import { getAsset, openRead, saveAsset, toLocal, withTemp } from '../services/storage.ts';
 import { probe } from '../services/media.ts';
 import { attachSource, projectFiles } from '../jobs/handlers.ts';
-import { importFile } from './mcp.ts';
-import { advance, approveCover, designFor, importCovers, newCover, releaseCover, retry, startCover, startVideo, tryVideo } from '../jobs/pipeline.ts';
-import { discard, dropAssets, enqueue } from '../jobs/queue.ts';
+import { takeFiles, type Upload } from '../services/intake.ts';
+import { advance, approveCover, designFor, fillWords, importCovers, newCover, releaseCover, restartCover, retry, startCover, startVideo, tryVideo } from '../jobs/pipeline.ts';
+import { discard, dropAssets, enqueue, enqueueSplit } from '../jobs/queue.ts';
 import { aceAccount } from '../services/ace.ts';
 import { DesignSchema, LinesSchema, RightsSchema, SettingsSchema } from '../../shared/schema.ts';
 import { parseLyrics, timingProblems, toLrc, toSrt } from '../../shared/lyrics.ts';
-import { frameSize, onlyWith, TEMPLATES } from '../../shared/design.ts';
+import { frameSize, fullDesign, onlyWith, TEMPLATES } from '../../shared/design.ts';
 import { STATUSES } from '../../shared/types.ts';
 
 const Id = z.uuid();
@@ -48,6 +48,16 @@ async function files(r: FastifyRequest, fn: (file: string, name: string, fields:
   if (!n) throw new UserError('Choose a file first.');
 }
 
+/** All files of a form at once, with its other fields. */
+const form = <T>(r: FastifyRequest, max: number, fn: (given: Upload[], fields: Record<string, string>) => Promise<T>) => withTemp(async (dir) => {
+  const given: Upload[] = [], fields: Record<string, string> = {};
+  for await (const part of r.parts({ limits: { files: max } })) {
+    if (part.type === 'field') { fields[part.fieldname] = String(part.value).slice(0, 2000); continue; } const file = join(dir, `f${given.length}`), name = part.filename || 'upload';
+    await pipeline(part.file, createWriteStream(file)); if (part.file.truncated) throw new UserError(`${name} is too large for this server.`, 413); if (!(await stat(file)).size) throw new UserError(`${name} is empty.`); given.push({ file, name });
+  }
+  if (!given.length) throw new UserError('Choose a file first.'); return fn(given, fields);
+});
+
 /** Deletes a song for good, with its files. The lock keeps a worker from adding one meanwhile. */
 const forget = (p: Row) => tx(async (t) => {
   await q('SELECT 1 FROM projects WHERE id=$1 FOR UPDATE', [p.id], t); await discard(await q('SELECT storage_key, user_id FROM assets WHERE project_id=$1', [p.id], t), t);
@@ -73,7 +83,7 @@ export function projectRoutes(app: FastifyInstance) {
       ...p, song: await one('SELECT * FROM songs WHERE id=$1', [p.song_id]), source: p.source_asset_id && (await one('SELECT id,filename,mime,bytes,duration_sec,meta,created_at FROM assets WHERE id=$1', [p.source_asset_id])),
       analyses: Object.fromEntries(an.map((a) => [a.asset_id, a])), prompts: await q('SELECT * FROM prompts WHERE project_id=$1 ORDER BY created_at DESC', [p.id]), covers: cov, lyrics: (await one('SELECT * FROM lyrics WHERE project_id=$1', [p.id])) ?? null,
       sync: (p.cover_id && (await one('SELECT * FROM syncs WHERE cover_id=$1', [p.cover_id]))) || null, design: d, renders: await q(`SELECT r.*, a.bytes, a.filename FROM renders r LEFT JOIN assets a ON a.id=r.video_asset_id WHERE r.project_id=$1 ORDER BY r.created_at DESC LIMIT 20`, [p.id]),
-      jobs: await q(`SELECT id,type,status,progress,message,error,attempts,max_attempts,created_at FROM jobs WHERE project_id=$1 AND status IN ('queued','running','failed') ORDER BY created_at DESC LIMIT 12`, [p.id]),
+      jobs: await q(`SELECT id,type,status,progress,message,error,attempts,max_attempts,created_at,payload->>'coverId' AS cover_id FROM jobs WHERE project_id=$1 AND status IN ('queued','running','failed') ORDER BY created_at DESC LIMIT 12`, [p.id]),
       cloud: await q('SELECT f.*, c.label FROM cloud_files f JOIN connections c ON c.id=f.connection_id WHERE f.project_id=$1 ORDER BY f.path', [p.id]), publications: await q('SELECT * FROM publications WHERE project_id=$1 ORDER BY created_at DESC', [p.id]),
       aceTasks: await q('SELECT id,purpose,capability,status,task_id,list_price_usd,created_at,finished_at,error FROM ace_tasks WHERE project_id=$1 ORDER BY created_at DESC LIMIT 20', [p.id]), aceReady: !!(await aceAccount(r.user.id)),
     };
@@ -155,11 +165,14 @@ export function projectRoutes(app: FastifyInstance) {
     const cv = await tx(async (c) => { await c.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`project:${p.id}`]); if (await one(`SELECT 1 FROM jobs WHERE project_id=$1 AND type='cover' AND status IN ('queued','running')`, [p.id], c)) throw new UserError('A version is already being generated.', 409, 'busy'); return newCover(p, id, c); });
     await advance(p.id, { clear: true }); return { coverId: cv.id };
   });
-  /** A finished instrumental made elsewhere: as links in JSON, or as an uploaded file. */
+  /** Covers made elsewhere, with their singer or without: as links in JSON, or as uploaded files. With `cover` the files are other music for that version. */
   app.post('/api/projects/:id/covers/import', async (r) => {
-    const p = await mine(r); let out: { versions: number[] } = { versions: [] };
-    if (r.isMultipart()) await files(r, async (f) => { out = await importFile(p, f); });
-    else out = await importCovers(p, z.object({ urls: z.array(z.url({ protocol: /^https?$/ }).max(4000)).min(1).max(4) }).parse(r.body).urls.map((url) => ({ url })));
+    const p = await mine(r), Link = z.url({ protocol: /^https?$/ }).max(4000); let out: { versions: number[] };
+    if (r.isMultipart()) out = await form(r, 12, (given, f) => takeFiles(p, given, f.cover ? Id.parse(f.cover) : undefined));
+    else {
+      const b = z.object({ urls: z.array(Link).min(1).max(4), lyricsUrl: Link.optional(), uploadId: z.string().regex(/^[a-z]{1,4}_[0-9a-z]{2,60}$/i).optional() }).parse(r.body); out = await importCovers(p, b.urls.map((url) => ({ url, lyricsUrl: b.lyricsUrl })));
+      if (b.uploadId) await q(`UPDATE assets SET meta=meta||$2 WHERE id=$1`, [p.source_asset_id, JSON.stringify({ aceId: b.uploadId })]); // next time the recording need not be sent to ACE Music again
+    }
     await audit(r.user.id, 'cover.imported', p.id, out); return out;
   });
   /** Claude takes a song before it makes the cover, so that two chats never pay for the same one. */
@@ -172,17 +185,17 @@ export function projectRoutes(app: FastifyInstance) {
   const needApi = async (r: FastifyRequest) => { if (!(await aceAccount(r.user.id))) throw new UserError('This needs a paid ACE Music API key, which this studio does not use.', 409, 'not_configured'); };
   const cover = async (r: FastifyRequest, p: Row) => { const c = await one('SELECT * FROM covers WHERE id=$1 AND project_id=$2', [Id.parse((r.params as any).cover), p.id]); if (!c) throw new UserError('Version not found.', 404); return c; };
   app.post('/api/projects/:id/covers/:cover/approve', async (r) => { const p = await mine(r), c = await cover(r, p); if (c.status !== 'ready') throw new UserError('That version is not finished.'); await approveCover(c.id, r.user.email); await update('projects', p.id, { cover_id: c.id }); await audit(r.user.id, 'cover.approved', c.id); await advance(p.id, { clear: true }); return { ok: true }; });
-  app.post('/api/projects/:id/covers/:cover/select', async (r) => { const p = await mine(r), c = await cover(r, p); await update('projects', p.id, { cover_id: c.id }); await advance(p.id, { clear: true }); return { ok: true }; });
+  app.post('/api/projects/:id/covers/:cover/select', async (r) => { const p = await mine(r), c = await cover(r, p); await update('projects', p.id, { cover_id: c.id }); await fillWords(c); await q(`UPDATE jobs SET payload=payload-'spare' WHERE type='split' AND status='queued' AND payload->>'coverId'=$1`, [c.id]); await advance(p.id, { clear: true }); return { ok: true }; });
   app.post('/api/projects/:id/covers/:cover/fetch-again', async (r) => {
-    const p = await mine(r), c = await cover(r, p); if (c.origin !== 'import' || c.status !== 'failed' || !c.import?.url) throw new UserError('There is no link to try again for this version.');
-    await update('covers', c.id, { status: 'queued', error: null }); if ((await one('SELECT status FROM covers WHERE id=$1', [p.cover_id]))?.status !== 'ready') await update('projects', p.id, { cover_id: c.id });
-    await enqueue({ type: 'cover', userId: r.user.id, projectId: p.id, payload: { coverId: c.id, inflight: true }, dedupe: `cover:${c.id}` }); await advance(p.id, { clear: true }); return { ok: true };
+    const p = await mine(r), c = await cover(r, p); if (c.status !== 'failed' || (!c.sung_asset_id && !c.import?.url && !c.import?.assetId && !c.import?.stems)) throw new UserError('There is nothing to try again for this version.');
+    const now = (await restartCover(c))!; if ((await one('SELECT status FROM covers WHERE id=$1', [p.cover_id]))?.status !== 'ready') await update('projects', p.id, { cover_id: c.id });
+    if (now.status === 'splitting') await enqueueSplit(p, c.id, false); else await enqueue({ type: 'cover', userId: r.user.id, projectId: p.id, payload: { coverId: c.id, inflight: true }, dedupe: `cover:${c.id}` }); await advance(p.id, { clear: true }); return { ok: true };
   });
   app.post('/api/projects/:id/covers/:cover/vocal-check', async (r) => { await needApi(r); const p = await mine(r), c = await cover(r, p); await enqueue({ type: 'vocal_check', userId: r.user.id, projectId: p.id, payload: { coverId: c.id } }); await emit(r.user.id, 'project', p.id); return { ok: true }; });
   app.post('/api/projects/:id/detailed', async (r) => { await needApi(r); const p = await mine(r); await update('projects', p.id, { settings: { ...p.settings, detailed: true } }); await q('UPDATE syncs SET lyrics_version=0 WHERE project_id=$1 AND method NOT LIKE $2', [p.id, 'Edited%']); await advance(p.id); return { ok: true }; });
 
   app.put('/api/projects/:id/lyrics', async (r) => {
-    const p = await mine(r), b = z.object({ body: z.string().trim().min(1, 'The lyrics are empty.').max(20_000), source: z.enum(['typed', 'file', 'licensed', 'public_domain', 'transcribed']).default('typed'), rightsConfirmed: z.literal(true, { error: 'Confirm that you may use these lyrics.' }), rightsNote: z.string().max(500).default(''), version: z.number().int().min(0) }).parse(r.body);
+    const p = await mine(r), b = z.object({ body: z.string().trim().min(1, 'The lyrics are empty.').max(20_000), source: z.enum(['typed', 'file', 'licensed', 'public_domain', 'transcribed', 'sung']).default('typed'), rightsConfirmed: z.literal(true, { error: 'Confirm that you may use these lyrics.' }), rightsNote: z.string().max(500).default(''), version: z.number().int().min(0) }).parse(r.body);
     if (!parseLyrics(b.body).length) throw new UserError('There are no sung lines in that text.'); const old = await one('SELECT version, body FROM lyrics WHERE project_id=$1', [p.id]);
     if ((old?.version ?? 0) !== b.version) throw new UserError('These lyrics were changed on another device. Reload to see the newer text.', 409, 'conflict');
     const bump = old && old.body === b.body ? 0 : 1, ok = await one(`INSERT INTO lyrics (project_id,body,source,rights_note,reviewed) VALUES ($1,$2,$3,$4,true) ON CONFLICT (project_id) DO UPDATE SET body=$2, source=$3, rights_note=$4, reviewed=true, version=lyrics.version+$6, updated_at=now() WHERE lyrics.version=$5 RETURNING version`, [p.id, b.body, b.source, b.rightsNote || null, b.version, bump]);
@@ -226,7 +239,7 @@ export function projectRoutes(app: FastifyInstance) {
     if (r.headers['if-none-match'] === `"${a.sha256}"`) return rep.code(304).send(); return rep.header('content-length', size).send(await openRead(a.storage_key));
   });
 
-  app.get('/api/templates', async (r) => ({ builtin: TEMPLATES, mine: await q('SELECT id,name,doc,created_at FROM templates WHERE user_id=$1 ORDER BY created_at DESC', [r.user.id]) }));
+  app.get('/api/templates', async (r) => ({ builtin: TEMPLATES, mine: (await q('SELECT id,name,doc,created_at FROM templates WHERE user_id=$1 ORDER BY created_at DESC', [r.user.id])).map((t) => ({ ...t, doc: fullDesign(t.doc) })) }));
   app.post('/api/templates', async (r) => { const b = z.object({ name: z.string().trim().min(1, 'Name the template.').max(60), doc: DesignSchema }).parse(r.body); frameSize(b.doc.aspect, b.doc.resolution); return insert('templates', { user_id: r.user.id, ...b }); });
   app.delete('/api/templates/:id', async (r) => { await q('DELETE FROM templates WHERE id=$1 AND user_id=$2', [Id.parse((r.params as any).id), r.user.id]); return { ok: true }; });
 }

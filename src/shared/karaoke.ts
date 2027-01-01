@@ -6,7 +6,7 @@ import { needsSpaces, splitWords } from './lyrics.ts';
 type Ctx = CanvasRenderingContext2D;
 export interface Surface { width: number; height: number; getContext(k: '2d'): any }
 export type MakeCanvas = (w: number, h: number) => Surface;
-export interface Show { design: Design; lines: Line[]; duration: number; title: string; artist: string; energy: number[]; chords: { start: number; end: number; chord: string }[]; beats: number[] }
+export interface Show { design: Design; lines: Line[]; duration: number; title: string; artist: string; /** Who wrote the song, for the small line on the title screen. */ credit?: string; energy: number[]; chords: { start: number; end: number; chord: string }[]; beats: number[] }
 export interface Media { background?: any; logo?: any }
 
 const clamp = (v: number, a = 0, b = 1) => Math.max(a, Math.min(b, v));
@@ -18,26 +18,30 @@ export const rgba = (hex: string, a: number) => `rgba(${rgb(hex).join(',')},${cl
 export const mix = (a: string, b: string, t: number) => { const x = rgb(a), y = rgb(b); return `#${x.map((v, i) => Math.round(v + (y[i] - v) * t).toString(16).padStart(2, '0')).join('')}`; };
 
 interface Page { lines: Line[]; from: number; until: number; /** Seconds to appear and to leave. */ fadeIn: number; fadeOut: number; gapBefore: number }
-/** Groups lines into screens. A long pause always starts a new one. A screen leaves after its last word, never during it, and the shorter the pause the quicker the change. */
+/** Groups lines into screens. A long pause always starts a new one, and a marker has one to itself. A screen leaves after its last word, never during it, and the shorter the pause the quicker the change. */
 export function paginate(lines: Line[], per: number, lead: number): Page[] {
   const timed = lines.filter((l) => l.start !== null && l.end !== null).sort((a, b) => a.start! - b.start!), groups: Line[][] = [];
-  for (const l of timed) { const g = groups.at(-1); if (g && g.length < per && l.start! - g.at(-1)!.end! < 6 && (g.length < 2 || l.section === g[0].section || per > 3)) g.push(l); else groups.push([l]); }
-  const pages: Page[] = [];
+  for (const l of timed) { const g = groups.at(-1); if (g && !l.cue && !g[0].cue && g.length < per && l.start! - g.at(-1)!.end! < 6 && (g.length < 2 || l.section === g[0].section || per > 3)) g.push(l); else groups.push([l]); }
+  const begin = (i: number) => { const g = groups[i]; return !g ? Infinity : g[0].cue ? Math.max(g[0].start!, Math.min((groups[i - 1]?.at(-1)!.end ?? -1) + 0.9, g[0].end! - 0.5)) : g[0].start!; }, pages: Page[] = []; let sung = 0; // a marker waits until the last words have gone
   groups.forEach((g, i) => {
-    const last = g.at(-1)!, end = last.end!, start = g[0].start!, next = groups[i + 1]?.[0].start ?? Infinity, fadeOut = Math.min(0.3, Math.max(0.08, (next - end) * 0.4)), from = Math.max(start - lead, pages.at(-1)?.until ?? 0);
-    pages.push({ lines: g, from, until: Math.min(end + 0.8, Math.max(next - lead, Math.min(end + fadeOut, Math.max(next, last.start! + 0.2)))), fadeIn: Math.min(0.4, Math.max(0.1, start - from)), fadeOut, gapBefore: start - (groups[i - 1]?.at(-1)!.end ?? 0) });
+    const last = g.at(-1)!, end = last.end!, start = begin(i), next = begin(i + 1), cue = !!g[0].cue, after = cue && !groups[i + 1]?.[0].cue ? next - lead : next, before = pages.at(-1)?.until ?? 0;
+    if (cue) { const from = Math.max(start, before), until = Math.max(from + 0.3, Math.min(end, after)); pages.push({ lines: g, from, until, fadeIn: Math.min(0.5, (until - from) / 3), fadeOut: Math.min(0.4, (until - from) / 3), gapBefore: 0 }); return; }
+    const fadeOut = Math.min(0.3, Math.max(0.08, (next - end) * 0.4)), from = Math.max(start - lead, before);
+    pages.push({ lines: g, from, until: Math.min(end + 0.8, Math.max(next - lead, Math.min(end + fadeOut, Math.max(next, last.start! + 0.2)))), fadeIn: Math.min(0.4, Math.max(0.1, start - from)), fadeOut, gapBefore: start - sung }); sung = end;
   });
   return pages;
 }
 
 export class KaraokeRenderer {
   readonly w: number; readonly h: number;
-  private u: number; private pages: Page[]; private cache = new Map<string, Plate>(); private scene: Scene; private tl: ReturnType<typeof timeline>;
+  private u: number; private pages: Page[]; private titleEnd: number; private starts = new Set<Page>(); private cache = new Map<string, Plate>(); private scene: Scene; private tl: ReturnType<typeof timeline>;
   constructor(private show: Show, private make: MakeCanvas, private media: Media = {}, size?: [number, number]) {
     [this.w, this.h] = size ?? frameSize(show.design.aspect, show.design.resolution);
     this.u = Math.min(this.w, this.h) / 1080;
-    this.pages = paginate(show.lines, show.design.layout === 'scroll' ? 1 : show.design.lines, show.design.lead);
-    this.tl = timeline(show.design, show.duration);
+    const d = show.design, first = show.lines.find((l) => !l.cue && l.start !== null)?.start ?? 99, over = d.intro.mode === 'overlay'; this.tl = timeline(d, show.duration);
+    this.titleEnd = d.intro.mode === 'none' ? 0 : over ? Math.min(d.intro.seconds, Math.max(1.5, first - d.lead)) : d.intro.seconds; const from = over ? this.titleEnd : 0; // a marker at the very start waits for the title to go
+    this.pages = paginate(show.lines.flatMap((l) => (!l.cue || l.start === null ? [l] : d.parts === 'none' || l.end! - Math.max(from, l.start) < (from > l.start ? 1.5 : 0) ? [] : [{ ...l, start: Math.max(from, l.start) }])), d.layout === 'scroll' ? 1 : d.lines, d.lead);
+    if (d.parts === 'all') { let part: string | undefined; for (const p of this.pages) { if (p.lines[0].cue) continue; if (p.lines[0].section && p.lines[0].section !== part) this.starts.add(p); part = p.lines[0].section; } }
     const b = show.design.background;
     this.scene = (b.kind === 'scene' ? SCENES[b.scene] : SCENES.none)({ w: this.w, h: this.h, u: this.u, c: b.colors, make, show });
   }
@@ -49,10 +53,9 @@ export class KaraokeRenderer {
     ctx.save(); ctx.globalAlpha = 1; ctx.clearRect(0, 0, w, h);
     if (!overlayOnly) this.background(ctx, t, s);
     if (d.background.dim > 0) { ctx.fillStyle = `rgba(0,0,0,${d.background.dim})`; ctx.fillRect(0, 0, w, h); }
-    const introEnd = d.intro.mode === 'none' ? 0 : Math.min(d.intro.seconds, d.intro.mode === 'overlay' ? Math.max(1.5, (this.pages[0]?.from ?? 99)) : 99);
-    if (d.intro.mode !== 'none' && t < introEnd) this.card(ctx, d.intro.title || this.show.title, d.intro.subtitle || this.show.artist, Math.min(ease(t / 0.8), ease((introEnd - t) / 0.7)));
+    if (t < this.titleEnd) this.card(ctx, Math.min(ease(t / 0.8), ease((this.titleEnd - t) / 0.7)), { ...d.intro, title: d.intro.title ?? this.show.title, subtitle: d.intro.subtitle ?? this.show.artist, small: d.intro.small ?? this.show.credit ?? '' });
     if (s >= 0 && s <= this.show.duration) (d.layout === 'scroll' ? this.scroll : this.page).call(this, ctx, s);
-    if (d.outro.enabled && t > this.tl.songEnd) this.card(ctx, d.outro.text, '', Math.min(ease((t - this.tl.songEnd) / 0.7), 1));
+    if (d.outro.enabled && t > this.tl.songEnd) this.card(ctx, ease((t - this.tl.songEnd) / 0.7), { ...d.intro, title: d.outro.text, subtitle: '', small: d.outro.small, size: 112, y: 0.5 });
     this.brand(ctx);
     if (d.progressBar && s >= 0) { ctx.fillStyle = rgba(d.type.color, 0.18); ctx.fillRect(0, h - 6 * this.u, w, 6 * this.u); ctx.fillStyle = d.type.sungColor; ctx.fillRect(0, h - 6 * this.u, w * clamp(s / this.show.duration), 6 * this.u); }
     const dark = Math.max(d.fades.videoIn ? 1 - t / d.fades.videoIn : 0, d.fades.videoOut ? 1 - (this.total - t) / d.fades.videoOut : 0);
@@ -74,7 +77,7 @@ export class KaraokeRenderer {
     this.scene(ctx, t * b.motion, level, s);
   }
 
-  private font(px: number, weight = this.show.design.type.weight) { return `${weight} ${px}px "${this.show.design.type.family}", "Noto Sans CJK SC", "Noto Sans", sans-serif`; }
+  private font(px: number, weight: number = this.show.design.type.weight) { return `${weight} ${px}px "${this.show.design.type.family}", "Noto Sans CJK SC", "Noto Sans", sans-serif`; }
   /** Pre-draws a line in both colours so each frame only copies pixels. */
   private plate(ctx: Ctx, l: Line, sizeMul = 1): Plate {
     const key = `${l.id}:${sizeMul}`, hit = this.cache.get(key); if (hit) return hit;
@@ -117,32 +120,55 @@ export class KaraokeRenderer {
   }
   private page(ctx: Ctx, s: number) {
     const d = this.show.design, i = this.pages.findIndex((p) => s >= p.from && s < p.until); if (i < 0) return;
-    const p = this.pages[i], lead = d.type.lineSpacing - 1.22, gap = d.type.size * this.u * lead, hs = p.lines.map((l) => this.plate(ctx, l).inner), total = hs.reduce((a, b) => a + b, 0) + gap * (hs.length - 1);
+    const p = this.pages[i]; if (p.lines[0].cue) { const a = d.transition === 'none' ? 1 : Math.min(ease((s - p.from) / p.fadeIn), ease((p.until - s) / p.fadeOut)), half = this.markHeight() / 2; this.mark(ctx, p.lines[0], clamp(d.type.y * this.h, half + this.h * 0.04, this.h * 0.96 - half) - half, s, a); return; }
+    const lead = d.type.lineSpacing - 1.22, gap = d.type.size * this.u * lead, hs = p.lines.map((l) => this.plate(ctx, l).inner), total = hs.reduce((a, b) => a + b, 0) + gap * (hs.length - 1);
     const fade = d.transition === 'none' ? 1 : Math.min(ease((s - p.from) / p.fadeIn), ease((p.until - s) / p.fadeOut)), rise = d.transition === 'rise' ? (1 - ease((s - p.from) / (p.fadeIn * 1.5))) * 26 * this.u : 0;
     let y = clamp(d.type.y * this.h - total / 2, this.h * 0.04, Math.max(this.h * 0.04, this.h * 0.96 - total)) + rise;
     if (d.countdown && p.gapBefore > 5) this.dots(ctx, p.lines[0].start! - s, y - 46 * this.u, fade);
+    if (this.starts.has(p)) this.partName(ctx, p.lines[0].section!, y - (d.countdown && p.gapBefore > 5 ? 96 : 40) * this.u, fade);
     p.lines.forEach((l, k) => { const past = l.end! < s && p.lines.length > 1; this.put(ctx, l, y, s, fade * (past ? 0.55 : 1)); y += hs[k] + gap; });
   }
+  private markSize() { return this.show.design.type.size * this.u * 0.62 * (this.h > this.w ? 1.1 : 1); }
+  private markHeight() { return this.markSize() * 2.1; }
+  /** A break: its name, and a bar that fills until the singing goes on. */
+  private mark(ctx: Ctx, l: Line, top: number, s: number, alpha: number): number {
+    const ty = this.show.design.type, text = ty.uppercase ? l.text.toUpperCase() : l.text, { w, u } = this, px = this.markSize(), high = this.markHeight(); if (alpha <= 0.003) return high;
+    const wide = Math.min(w * 0.3, 560 * u), thick = Math.max(2, 6 * u), y = top + px * 1.65, k = clamp((s - l.start!) / Math.max(0.1, l.end! - l.start!)), bar = (len: number) => { ctx.beginPath(); ctx.roundRect((w - wide) / 2, y, len, thick, thick / 2); ctx.fill(); };
+    ctx.save(); ctx.globalAlpha = clamp(alpha); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; this.fit(ctx, text, px, w * 0.8, ty.weight);
+    if (ty.outline) { ctx.strokeStyle = ty.outlineColor; ctx.lineJoin = 'round'; ctx.lineWidth = ty.outline * 1.4 * u; ctx.strokeText(text, w / 2, top + px * 0.65); } else if (ty.shadow) { ctx.shadowColor = `rgba(0,0,0,${clamp(ty.shadow)})`; ctx.shadowBlur = 18 * u * ty.shadow; }
+    ctx.fillStyle = ty.color; ctx.fillText(text, w / 2, top + px * 0.65); ctx.fillStyle = rgba(ty.color, 0.28); bar(wide); if (k > 0) { ctx.fillStyle = ty.sungColor; bar(Math.max(thick, wide * k)); } ctx.restore(); return high;
+  }
+  private partName(ctx: Ctx, name: string, y: number, alpha: number) {
+    const ty = this.show.design.type; ctx.save(); ctx.globalAlpha = clamp(alpha * 0.8); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; this.fit(ctx, name, ty.size * this.u * 0.4, this.w * 0.8, 600); if (ty.shadow) { ctx.shadowColor = `rgba(0,0,0,${clamp(ty.shadow)})`; ctx.shadowBlur = 12 * this.u; } ctx.fillStyle = ty.sungColor; ctx.fillText(name, this.w / 2, y); ctx.restore();
+  }
+  /** Sets the font so that the text is at most `max` wide, and returns the size used. */
+  private fit(ctx: Ctx, text: string, px: number, max: number, weight = this.show.design.type.weight): number { ctx.font = this.font(px, weight); const m = ctx.measureText(text).width; if (m > max) { px *= max / m; ctx.font = this.font(px, weight); } return px; }
+  private tall(ctx: Ctx, l: Line) { return l.cue ? this.markHeight() : this.plate(ctx, l).inner; }
+  private lay(ctx: Ctx, l: Line, top: number, s: number, alpha: number) { return l.cue ? this.mark(ctx, l, top, s, alpha) : this.put(ctx, l, top, s, alpha); }
   private scroll(ctx: Ctx, s: number) {
     const d = this.show.design, all = this.pages.flatMap((p) => p.lines); if (!all.length) return;
     let cur = all.findIndex((l) => s < l.end! + 0.1); if (cur < 0) cur = all.length - 1;
     const gap = d.type.size * this.u * (d.type.lineSpacing - 1) + 8 * this.u, prev = all[cur - 1], k = prev ? ease((s - prev.end! - 0.1) / 0.45) : 1;
     if (s < all[0].start! - 4 || s > all.at(-1)!.end! + 1.5) return;
-    const hc = this.plate(ctx, all[cur]).inner, shift = prev ? (1 - k) * (this.plate(ctx, prev).inner + gap) : 0; let y = d.type.y * this.h - hc / 2 + shift;
+    const hc = this.tall(ctx, all[cur]), shift = prev ? (1 - k) * (this.tall(ctx, prev) + gap) : 0; let y = d.type.y * this.h - hc / 2 + shift;
     if (d.countdown && all[cur].start! - (prev?.end ?? 0) > 5) this.dots(ctx, all[cur].start! - s, y - 46 * this.u, 1);
-    if (prev) this.put(ctx, prev, y - this.plate(ctx, prev).inner - gap, s, 0.3 * (1 - 0.3 * k));
-    for (let i = cur; i < Math.min(all.length, cur + d.lines); i++) y += this.put(ctx, all[i], y, s, i === cur ? 1 : 0.45 - (i - cur) * 0.1) + gap;
+    if (prev) this.lay(ctx, prev, y - this.tall(ctx, prev) - gap, s, 0.3 * (1 - 0.3 * k));
+    for (let i = cur; i < Math.min(all.length, cur + d.lines); i++) y += this.lay(ctx, all[i], y, s, i === cur ? 1 : 0.45 - (i - cur) * 0.1) + gap;
   }
   private dots(ctx: Ctx, left: number, y: number, alpha: number) {
     if (left > 3.2 || left < 0) return;
     for (let i = 0; i < 3; i++) { ctx.beginPath(); ctx.arc(this.w / 2 + (i - 1) * 40 * this.u, y, 10 * this.u, 0, TAU); ctx.globalAlpha = alpha * (left > 2 - i ? 0.95 : 0.2); ctx.fillStyle = left > 2 - i ? this.show.design.type.sungColor : this.show.design.type.color; ctx.fill(); }
     ctx.globalAlpha = 1;
   }
-  private card(ctx: Ctx, title: string, sub: string, a: number) {
-    const ty = this.show.design.type, { w, h, u } = this; ctx.save(); ctx.globalAlpha = clamp(a); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.shadowColor = 'rgba(0,0,0,.55)'; ctx.shadowBlur = 24 * u;
-    let px = 112 * u; ctx.font = this.font(px); const m = ctx.measureText(title).width; if (m > w * 0.86) { px *= (w * 0.86) / m; ctx.font = this.font(px); }
-    ctx.fillStyle = ty.color; ctx.fillText(title, w / 2, h * 0.5 - (sub ? px * 0.35 : 0));
-    if (sub) { let p2 = 46 * u; ctx.font = this.font(p2, 400); const k = ctx.measureText(sub).width; if (k > w * 0.8) { p2 *= (w * 0.8) / k; ctx.font = this.font(p2, 400); } ctx.fillStyle = ty.sungColor; ctx.fillText(sub, w / 2, h * 0.5 + px * 0.62); }
+  /** A screen of text in the middle: a title on one or two lines, a second line, and small lines under it. */
+  private card(ctx: Ctx, alpha: number, c: { title: string; subtitle: string; small: string; size: number; y: number; color: string | null; subtitleColor: string | null }) {
+    const ty = this.show.design.type, { w, h, u } = this, lines = (t: string) => t.split('\n').map((l) => l.trim()).filter(Boolean), wide = (t: string, px: number, weight: number) => { ctx.font = this.font(px, weight); return ctx.measureText(t).width; };
+    const shrink = (rows: string[], px: number, max: number, weight: number) => px * Math.min(1, max / Math.max(1, ...rows.map((r) => wide(r, px, weight)))); ctx.save();
+    let title = lines(c.title), px = shrink(title, c.size * u, w * 0.86, ty.weight); if (title.length === 1 && px < c.size * u * 0.75) { const ws = title[0].split(' '), two = ws.slice(1).map((_, i) => [ws.slice(0, i + 1).join(' '), ws.slice(i + 1).join(' ')]).map((rows) => ({ rows, px: shrink(rows, c.size * u, w * 0.86, ty.weight) })).sort((x, y) => y.px - x.px)[0]; if (two && two.px > px * 1.15) { title = two.rows; px = two.px; } }
+    const sub = lines(c.subtitle), small = lines(c.small).slice(0, 5), k = Math.max(px, c.size * u * 0.6), p2 = shrink(sub, 0.41 * k, w * 0.8, 400), p3 = shrink(small, 0.25 * k, w * 0.8, 400);
+    const rows = [...title.map((text) => ({ text, px, tall: px * 1.12, gap: 0, weight: ty.weight as number, color: c.color ?? ty.color, a: 1 })), ...sub.map((text, i) => ({ text, px: p2, tall: p2 * 1.2, gap: !i && title.length ? 0.17 * k : 0, weight: 400, color: c.subtitleColor ?? ty.sungColor, a: 1 })), ...small.map((text, i) => ({ text, px: p3, tall: p3 * 1.45, gap: !i && title.length + sub.length ? 0.26 * k : 0, weight: 400, color: c.color ?? ty.color, a: 0.82 }))];
+    const all = rows.reduce((s, r) => s + r.tall + r.gap, 0); let y = clamp(c.y * h - all / 2, h * 0.04, Math.max(h * 0.04, h * 0.96 - all)); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.shadowColor = 'rgba(0,0,0,.55)'; ctx.shadowBlur = 24 * u;
+    for (const r of rows) { y += r.gap; ctx.font = this.font(r.px, r.weight); ctx.globalAlpha = clamp(alpha * r.a); ctx.fillStyle = r.color; ctx.fillText(r.text, w / 2, y + r.tall / 2); y += r.tall; }
     ctx.restore();
   }
   private brand(ctx: Ctx) {

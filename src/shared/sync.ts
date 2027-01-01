@@ -81,7 +81,7 @@ function phrases(notes: Note[], gap = 0.45): { start: number; end: number; notes
   return out;
 }
 /** Assign lines, in order, to runs of phrases so that syllables match notes (or singing time). */
-function placeOnPhrases(weights: number[], ph: { start: number; end: number; amount: number }[]): [number, number][] {
+export function placeOnPhrases(weights: number[], ph: { start: number; end: number; amount: number }[]): [number, number][] {
   const L = weights.length, P = ph.length; if (!L || !P) return [];
   const k = ph.reduce((s, p) => s + p.amount, 0) / weights.reduce((a, b) => a + b, 0), pre = [0]; ph.forEach((p) => pre.push(pre.at(-1)! + p.amount));
   if (P >= L) { // each line takes one or more whole phrases

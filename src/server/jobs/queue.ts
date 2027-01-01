@@ -1,11 +1,11 @@
 import { one, q, tx, type Row, type Tx, pool } from '../db.ts';
 import { emit } from '../util.ts';
 
-/** io = mostly waiting on other services; cpu = analysis and rendering. */
-export const LANES: Record<string, 'io' | 'cpu'> = { identify: 'io', fetch_source: 'io', analyze: 'cpu', arrange: 'io', cover: 'io', sync: 'cpu', render: 'cpu', preview: 'cpu', detail: 'io', describe: 'io', vocal_check: 'io', cloud: 'io', publish: 'io', clean: 'io' };
+/** io = mostly waiting on other services; cpu = analysis and rendering; voice = taking out a singer, which takes minutes and must not hold up the rest. */
+export const LANES: Record<string, 'io' | 'cpu' | 'voice'> = { identify: 'io', fetch_source: 'io', analyze: 'cpu', arrange: 'io', cover: 'io', split: 'voice', sync: 'cpu', render: 'cpu', preview: 'cpu', detail: 'io', describe: 'io', vocal_check: 'io', cloud: 'io', publish: 'io', clean: 'io' };
 /** Jobs on the main production line. The others run beside it and never hold it up. */
-export const PIPELINE = ['identify', 'fetch_source', 'analyze', 'detail', 'arrange', 'cover', 'sync', 'render'];
-const ATTEMPTS: Record<string, number> = { identify: 5, render: 3, cloud: 6, publish: 3, clean: 11 };
+export const PIPELINE = ['identify', 'fetch_source', 'analyze', 'detail', 'arrange', 'cover', 'split', 'sync', 'render'];
+const ATTEMPTS: Record<string, number> = { identify: 5, split: 2, render: 3, cloud: 6, publish: 3, clean: 11 };
 export const LEASE = 60;
 
 /** Returns null when the same work is already queued or running. */
@@ -15,12 +15,14 @@ export async function enqueue(j: { type: string; userId: string; projectId?: str
      ON CONFLICT (dedupe_key) WHERE status IN ('queued','running') DO NOTHING RETURNING *`,
     [j.type, LANES[j.type], j.userId, j.projectId ?? null, JSON.stringify(j.payload ?? {}), j.dedupe ?? `${j.type}:${j.projectId}`, ATTEMPTS[j.type] ?? 4], t)) ?? null;
 }
+/** The singer of one version is taken out. `spare`: another version is in use, so this one waits until every song has its first. */
+export const enqueueSplit = (p: Row, coverId: string, spare: boolean, t?: Tx) => enqueue({ type: 'split', userId: p.user_id, projectId: p.id, payload: { coverId, inflight: true, ...(spare ? { spare } : {}) }, dedupe: `split:${coverId}` }, t);
 export async function claim(lane: string, worker: string): Promise<Row | null> {
   return (await one(
     `UPDATE jobs SET status='running', attempts=attempts+1, locked_by=$2, locked_until=now()+interval '${LEASE} seconds', started_at=coalesce(started_at,now())
      WHERE id=(SELECT j.id FROM jobs j LEFT JOIN projects p ON p.id=j.project_id
        WHERE j.lane=$1 AND j.status='queued' AND j.run_at<=now() AND (p.id IS NULL OR NOT p.paused OR j.payload ? 'inflight' OR NOT j.type = ANY($3))
-       ORDER BY coalesce(p.priority,0) DESC, coalesce(p.position,0), j.run_at LIMIT 1 FOR UPDATE OF j SKIP LOCKED) RETURNING *`, [lane, worker, PIPELINE])) ?? null;
+       ORDER BY coalesce(p.priority,0) DESC, j.payload ? 'spare', coalesce(p.position,0), j.run_at LIMIT 1 FOR UPDATE OF j SKIP LOCKED) RETURNING *`, [lane, worker, PIPELINE])) ?? null;
 }
 /** False means the lease was lost or the job was cancelled: stop working on it. */
 export async function heartbeat(id: string, worker: string) {
@@ -28,7 +30,7 @@ export async function heartbeat(id: string, worker: string) {
 }
 /** Jobs whose worker died go back in the queue. */
 export async function recover() {
-  return q(`UPDATE jobs SET status=CASE WHEN attempts>=max_attempts+2 THEN 'failed' ELSE 'queued' END, locked_by=NULL, error=CASE WHEN attempts>=max_attempts+2 THEN 'The worker stopped several times while doing this' END WHERE status='running' AND locked_until<now() RETURNING id, project_id, status`);
+  return q(`UPDATE jobs SET status=CASE WHEN attempts>=max_attempts+2 THEN 'failed' ELSE 'queued' END, locked_by=NULL, error=CASE WHEN attempts>=max_attempts+2 THEN 'The worker stopped several times while doing this' END WHERE status='running' AND locked_until<now() RETURNING *`);
 }
 export async function progress(job: Row, p: number | null, message?: string) {
   await q('UPDATE jobs SET progress=coalesce($2,progress), message=coalesce($3,message) WHERE id=$1', [job.id, p, message ?? null]);

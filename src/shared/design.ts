@@ -12,8 +12,11 @@ export interface Design {
   highlight: 'line' | 'word' | 'sweep';
   layout: 'page' | 'scroll'; lines: number;
   transition: 'fade' | 'rise' | 'none'; lead: number; countdown: boolean;
-  intro: { mode: 'none' | 'overlay' | 'card'; seconds: number; title: string; subtitle: string };
-  outro: { enabled: boolean; seconds: number; text: string };
+  /** The title screen. `null` follows the song: its title, its singer, who wrote it, and the colours of the lyrics. An empty text shows nothing. */
+  intro: { mode: 'none' | 'overlay' | 'card'; seconds: number; title: string | null; subtitle: string | null; small: string | null; size: number; y: number; color: string | null; subtitleColor: string | null };
+  outro: { enabled: boolean; seconds: number; text: string; small: string };
+  /** Which parts are named on screen: none, those without singing, or also "Verse" and "Chorus". */
+  parts: 'none' | 'breaks' | 'all';
   brand: { text: string; logoAssetId: string | null; corner: 'tl' | 'tr' | 'bl' | 'br' };
   fades: { audioIn: number; audioOut: number; videoIn: number; videoOut: number };
   progressBar: boolean;
@@ -25,7 +28,7 @@ const base: Design = {
   background: { kind: 'color', scene: 'none', colors: ['#141517', '#1d1f22', '#2b2e33'], assetId: null, dim: 0, motion: 1 },
   type: { family: 'Poppins', size: 74, weight: 600, color: '#f4f2ee', sungColor: '#ffb454', outline: 0, outlineColor: '#000000', shadow: 0.3, align: 'center', y: 0.5, lineSpacing: 1.45, uppercase: false },
   highlight: 'sweep', layout: 'page', lines: 3, transition: 'fade', lead: 2, countdown: true,
-  intro: { mode: 'overlay', seconds: 5, title: '', subtitle: '' }, outro: { enabled: false, seconds: 4, text: 'Thank you for singing' },
+  intro: { mode: 'overlay', seconds: 5, title: null, subtitle: null, small: null, size: 112, y: 0.5, color: null, subtitleColor: null }, outro: { enabled: false, seconds: 4, text: 'Thank you for singing', small: '' }, parts: 'breaks',
   brand: { text: '', logoAssetId: null, corner: 'br' }, fades: { audioIn: 0, audioOut: 2, videoIn: 0.6, videoOut: 1.5 }, progressBar: false,
 };
 type Patch = { [K in keyof Design]?: Design[K] extends object ? Partial<Design[K]> : Design[K] };
@@ -33,6 +36,11 @@ export function withPatch(d: Design, p: Patch): Design {
   const o: any = structuredClone(d);
   for (const [k, v] of Object.entries(p)) if (v !== undefined) o[k] = v && typeof v === 'object' && !Array.isArray(v) ? { ...o[k], ...v } : v;
   return o;
+}
+/** A design saved before some settings existed, with those filled in. Then, an empty title meant the song's own. */
+export function fullDesign(doc: any): Design {
+  const d = withPatch(base, doc), old = doc.intro && typeof doc.intro === 'object' && doc.intro.small === undefined;
+  return old ? withPatch(d, { intro: { title: doc.intro.title || null, subtitle: doc.intro.subtitle || null } }) : d;
 }
 /** A design without the files that are not there any more. A deleted background must not keep the rest of the design from being saved. */
 export function onlyWith(files: string[], d: Design): Design {

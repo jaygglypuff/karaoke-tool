@@ -1,4 +1,4 @@
-import type { Line, Word } from './types.ts';
+import type { Line, TimingOrigin, Word } from './types.ts';
 
 export const newId = () => Math.random().toString(36).slice(2, 10);
 
@@ -7,11 +7,20 @@ export interface ParsedLine { text: string; section?: string; start?: number; wo
 const STAMP = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
 const secs = (m: string, s: string, f?: string) => +m * 60 + +s + (f ? +f / 10 ** f.length : 0);
 
-/** Plain lyrics with [Section] tags, LRC, or enhanced LRC with <mm:ss.xx> word stamps. Nothing is invented or corrected. */
-export function parseLyrics(body: string): ParsedLine[] {
-  const out: ParsedLine[] = [];
-  let section: string | undefined;
+/** A part without singing. `at` is the number of sung lines before it. */
+export interface Cue { text: string; at: number; start?: number; /** Only shown when there really is a break: "[Intro]" may also stand above sung words. */ soft?: boolean }
+const BREAK = '(?:(?:guitar|piano|sax|saxophone|drums?|bass|violin|strings?|flute|trumpet|organ|synth|keyboard|harmonica|long|short|musical|music|instrumental|dance|beat) )?(?:intro|outro|instrumental|interlude|solo|break|drop)(?: \\d+)?', isBreak = new RegExp(`^${BREAK}$`, 'i'), isSung = /^(?:verse|chorus|pre-?\s?chorus|post-?\s?chorus|bridge|hook|refrain|rap|vamp|tag|coro|koro|verso|estribillo)\b/i;
+/** Names of parts in which nobody sings. */
+export const soundsLikeBreak = (name: string) => isBreak.test(name.trim());
+/** "Interlude" on a line of its own, with or without brackets. Words like "Break" alone may just as well be sung, so those need brackets. */
+const loneBreak = (line: string): string | null => { const inner = line.replace(/^[\s(*_~♪♫–—-]+|[\s)*_~♪♫–—.:-]+$/g, ''), wrapped = inner !== line.trim(); return soundsLikeBreak(inner) && (wrapped || /^(?:intro|outro|interlude|instrumental)$|\s(?:solo|interlude|break)$/i.test(inner)) ? inner : null; };
+
+/** Plain lyrics with [Section] tags, LRC, or enhanced LRC with <mm:ss.xx> word stamps. Nothing is invented or corrected. A tag with no words under it, or one that names a break, becomes a cue. */
+export function readLyrics(body: string): { lines: ParsedLine[]; cues: Cue[] } {
+  const out: ParsedLine[] = [], cues: Cue[] = [];
+  let section: string | undefined, open: Cue | null = null;
   let offset = 0;
+  const close = () => { if (open && !isSung.test(open.text)) cues.push(open); open = null; }, name = (text: string, start?: number) => { close(); const cue: Cue = { text, at: out.length, ...(start === undefined ? {} : { start }) }; if (soundsLikeBreak(text) && !/^(?:intro|outro)$/i.test(text)) { cues.push(cue); section = undefined; } else { open = cue; section = text; } };
   for (const raw of body.replace(/\r\n?/g, '\n').split('\n')) {
     const line = raw.trim();
     if (!line) continue;
@@ -19,17 +28,50 @@ export function parseLyrics(body: string): ParsedLine[] {
     if (off) { offset = -Number(off[1]) / 1000; continue; }
     if (/^\[(ti|ar|al|au|by|re|ve|length|la):.*\]$/i.test(line)) continue;
     const stamps = [...line.matchAll(STAMP)].filter((m, i, a) => m.index === a.slice(0, i).reduce((n, x) => n + x[0].length, 0));
-    const rest = line.slice(stamps.reduce((n, m) => n + m[0].length, 0)).trim();
-    const tag = rest.match(/^\[([^\]]+)\]$/);
-    if (tag) { section = tag[1].trim(); continue; }
+    const rest = line.slice(stamps.reduce((n, m) => n + m[0].length, 0)).trim(), time = (m: RegExpMatchArray) => Math.max(0, secs(m[1], m[2], m[3]) + offset);
+    const tag = rest.match(/^\[([^\]]+)\]$/)?.[1].trim() ?? loneBreak(rest);
+    if (tag) { name(tag, stamps[0] && time(stamps[0])); continue; }
     if (!rest) continue;
     const { text, words } = wordStamps(rest, offset);
     if (!text) continue;
-    if (stamps.length) for (const m of stamps) out.push({ text, section, start: Math.max(0, secs(m[1], m[2], m[3]) + offset), words: stamps.length === 1 ? words : undefined });
+    if (open) { if (/^(?:intro|outro)$/i.test((open as Cue).text)) cues.push({ ...(open as Cue), soft: true }); open = null; }
+    if (stamps.length) for (const m of stamps) out.push({ text, section, start: time(m), words: stamps.length === 1 ? words : undefined });
     else out.push({ text, section });
   }
+  close();
   if (out.length && out.every((l) => l.start !== undefined)) out.sort((a, b) => a.start! - b.start!);
-  return out;
+  return { lines: out, cues };
+}
+export const parseLyrics = (body: string): ParsedLine[] => readLyrics(body).lines;
+
+/** Heard or generated words, without stage directions: only plain section tags stay. */
+export function sungWords(text: string): string {
+  const out: string[] = [];
+  for (const raw of text.replace(/\r\n?/g, '\n').split('\n')) {
+    const line = raw.replace(STAMP, '').trim(), tag = line.match(/^\[([^\]]+)\]$/)?.[1].split(/[:|–—]/)[0].trim();
+    if (tag !== undefined) { if (isSung.test(tag) || soundsLikeBreak(tag)) out.push('', `[${tag}]`); continue; }
+    const words = line.replace(/\[[^\]]*\]/g, ' ').replace(/\s+/g, ' ').trim(); if (words) out.push(words);
+  }
+  return out.join('\n').trim();
+}
+/** Puts the names of the parts between lines that came without them. `line` is the first sung line of a part, counted from 1. */
+export function withParts(text: string, parts: { name: string; line: number }[]): string {
+  const lines = text.split('\n').map((l) => l.trim()).filter(Boolean); if (lines.some((l) => /^\[[^\]]+\]$/.test(l))) return text.trim();
+  return [...lines, null].flatMap((l, i) => [...parts.filter((p) => (i < lines.length ? p.line === i + 1 : p.line > i)).flatMap((p) => ['', `[${p.name.replace(/[[\]\n]/g, ' ').trim().slice(0, 40)}]`]), ...(l === null ? [] : [l])]).join('\n').trim();
+}
+/** Gives every named break its place between the lines, and long breaks a name. `voiced` tells whether somebody sings there after all. */
+export function placeCues(lines: Line[], cues: Cue[], duration: number, voiced: (from: number, to: number) => boolean = () => false): Line[] {
+  const mk = (text: string, start: number, end: number, origin: TimingOrigin): Line => ({ id: newId(), text, start: round(start), end: round(Math.max(end, start + 0.5)), words: [], cue: true, origin, confidence: 1 });
+  return Array.from({ length: lines.length + 1 }, (_, i) => {
+    const from = i ? lines[i - 1].end! : 0, to = Math.max(from, lines[i]?.start ?? duration), long = to - from, mine = cues.filter((c) => c.at === i && !(c.soft && long < 3)), at = mine.map((c, k) => (c.start === undefined ? from + (long * k) / mine.length : Math.max(from, Math.min(to - 0.5, c.start))));
+    const found = mine.length ? mine.map((c, k) => mk(c.text, at[k], at[k + 1] ?? to, 'provided')) : long >= 10 && i < lines.length && !voiced(from, to) ? [mk(i ? 'Instrumental' : 'Intro', from, to, 'estimated')] : [];
+    return [...found, ...(lines[i] ? [lines[i]] : [])];
+  }).flat();
+}
+/** New timing, with the markers that were added or changed by hand. */
+export function keepCues(before: Line[], now: Line[]): Line[] {
+  const mine = before.filter((l) => l.cue && l.origin === 'manual' && l.start !== null); if (!mine.length) return now;
+  return [...now.filter((l) => !(l.cue && mine.some((m) => m.start! < l.end! && m.end! > l.start!))), ...mine].sort((a, b) => a.start! - b.start!);
 }
 function wordStamps(s: string, offset: number): { text: string; words?: Word[] } {
   if (!/<\d+:\d+/.test(s)) return { text: s };
@@ -92,16 +134,16 @@ export function mergeLines(a: Line, b: Line): Line {
 const stamp = (t: number, br = '[]') => { const cs = Math.round(t * 100); return `${br[0]}${String(Math.floor(cs / 6000)).padStart(2, '0')}:${String(Math.floor((cs % 6000) / 100)).padStart(2, '0')}.${String(cs % 100).padStart(2, '0')}${br[1]}`; };
 export function toLrc(lines: Line[], meta: { title?: string; artist?: string } = {}, words = false) {
   const head = [meta.title && `[ti:${meta.title}]`, meta.artist && `[ar:${meta.artist}]`].filter(Boolean);
-  return [...head, ...lines.filter((l) => l.start !== null).map((l) => stamp(l.start!) + (words && l.words.length ? l.words.map((w) => `${stamp(w.start, '<>')}${w.text}`).join(' ') : l.text))].join('\n') + '\n';
+  return [...head, ...lines.filter((l) => l.start !== null).map((l) => stamp(l.start!) + (l.cue ? `[${l.text}]` : words && l.words.length ? l.words.map((w) => `${stamp(w.start, '<>')}${w.text}`).join(' ') : l.text))].join('\n') + '\n';
 }
 export function toSrt(lines: Line[]) {
   const t = (s: number) => { const ms = Math.round(s * 1000); return `${String(Math.floor(ms / 3600000)).padStart(2, '0')}:${String(Math.floor(ms / 60000) % 60).padStart(2, '0')}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')},${String(ms % 1000).padStart(3, '0')}`; };
-  return lines.filter((l) => l.start !== null && l.end !== null).map((l, i) => `${i + 1}\n${t(l.start!)} --> ${t(l.end!)}\n${l.text}\n`).join('\n');
+  return lines.filter((l) => l.start !== null && l.end !== null).map((l, i) => `${i + 1}\n${t(l.start!)} --> ${t(l.end!)}\n${l.cue ? `[${l.text}]` : l.text}\n`).join('\n');
 }
 
 /** Problems that would make a karaoke video wrong. */
 export function timingProblems(lines: Line[], duration: number): string[] {
-  const p: string[] = [];
+  const p: string[] = []; lines = lines.filter((l) => !l.cue);
   const untimed = lines.filter((l) => l.start === null || l.end === null).length;
   if (untimed) p.push(`${untimed} line${untimed > 1 ? 's have' : ' has'} no timing`);
   const timed = lines.filter((l) => l.start !== null && l.end !== null);

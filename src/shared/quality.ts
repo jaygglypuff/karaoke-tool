@@ -8,6 +8,8 @@ export interface Measured {
   /** Stretches below -55 dB of at least 2.5 s. */ gaps: readonly (readonly [number, number])[];
   /** Level of the last 0.4 s in dB with the channels added up, as loudness is, so that the two can be compared. */ endLevel: number;
   warnings?: string[];
+  /** The words are timed on the singer of this very version, so its length need not be that of the recording. */ sung?: boolean;
+  /** Seconds of words that were heard in the music, if it was listened to. */ words?: number;
 }
 /** Technical checks. They find broken files, not bad music: a person still has to listen. */
 export function grade(m: Measured): Qc {
@@ -15,7 +17,8 @@ export function grade(m: Measured): Qc {
   add('integrity', 'File integrity', m.errors ? 'warn' : 'pass', m.errors ? `${m.errors} decoding errors` : 'Decodes from start to end without errors');
   if (m.expected) {
     const off = Math.abs(m.duration - m.expected) / m.expected;
-    add('duration', 'Length', off < 0.08 ? 'pass' : off < 0.3 ? 'warn' : 'fail', `${m.duration.toFixed(1)} s, requested ${m.expected.toFixed(0)} s`);
+    if (m.sung) add('duration', 'Length', off < 0.04 ? 'pass' : m.duration < m.expected * 0.6 ? 'fail' : 'warn', `${m.duration.toFixed(1)} s, your recording ${m.expected.toFixed(1)} s. The words are timed on this version.`);
+    else add('duration', 'Length', off < 0.08 ? 'pass' : off < 0.3 ? 'warn' : 'fail', `${m.duration.toFixed(1)} s, requested ${m.expected.toFixed(0)} s`);
   } else add('duration', 'Length', m.duration >= 25 ? 'pass' : 'fail', `${m.duration.toFixed(1)} s`);
   add('loudness', 'Loudness', !Number.isFinite(m.integrated) || m.integrated < -40 ? 'fail' : m.integrated < -24 || m.integrated > -7 ? 'warn' : 'pass', `${m.integrated} LUFS integrated`);
   add('peak', 'True peak', m.truePeak > 1.5 ? 'warn' : 'pass', `${m.truePeak} dBTP`);
@@ -24,7 +27,8 @@ export function grade(m: Measured): Qc {
   add('silence', 'Silence', silent > m.duration * 0.5 ? 'fail' : middle.length ? 'warn' : 'pass', middle.length ? `Gap${middle.length > 1 ? 's' : ''} at ${middle.map(([s]) => clock(s)).join(', ')}` : 'No unexpected gaps');
   const cut = m.endLevel > m.integrated - 3;
   add('ending', 'Complete ending', cut ? 'warn' : 'pass', cut ? 'The track is still at full level when it stops. It may be cut off.' : 'Ends with a decay or fade');
-  add('instrumental', 'Instrumental only', 'unknown', 'Requested without lyrics, which ACE Music documents as instrumental. Not verified by ear: please listen for stray vocals.');
+  if (m.words !== undefined) add('instrumental', 'No singer left', m.words ? 'warn' : 'pass', m.words ? `Words can still be heard for about ${Math.max(1, Math.round(m.words))} s. Listen for them.` : 'No words are heard in the music');
+  else add('instrumental', 'Instrumental only', 'unknown', 'Requested without lyrics, which ACE Music documents as instrumental. Not verified by ear: please listen for stray vocals.');
   for (const w of m.warnings ?? []) add('ace', 'ACE Music note', 'warn', w);
   return { verdict: worst(checks), checks, loudness: m.integrated, truePeak: m.truePeak, duration: m.duration };
 }

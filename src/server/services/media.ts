@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { grade, unreadable } from '../../shared/quality.ts';
+import { grade, unreadable, type Measured } from '../../shared/quality.ts';
 import type { Qc } from '../../shared/types.ts';
 import { clock, lengthProblem, NOT_AUDIO, RATE } from '../../shared/pcm.ts';
 import { FatalError, UserError } from '../util.ts';
@@ -53,13 +53,20 @@ export async function identifyAudio(file: string): Promise<Probe & { ext: string
 }
 
 /** Interleaved stereo float PCM. */
-export async function decode(file: string): Promise<{ left: Float32Array; right: Float32Array }> {
-  const { stdout } = await ff([...SAFE, '-i', file, '-vn', '-ac', '2', '-ar', String(RATE), '-f', 'f32le', '-loglevel', 'error', '-']);
+export async function decode(file: string, rate = RATE): Promise<{ left: Float32Array; right: Float32Array }> {
+  const { stdout } = await ff([...SAFE, '-i', file, '-vn', '-ac', '2', '-ar', String(rate), '-f', 'f32le', '-loglevel', 'error', '-']);
   const pcm = new Float32Array(stdout.buffer.slice(stdout.byteOffset, stdout.byteOffset + (stdout.length & ~7)));
   const n = pcm.length / 2;
   const left = new Float32Array(n), right = new Float32Array(n);
   for (let i = 0; i < n; i++) { left[i] = pcm[2 * i]; right[i] = pcm[2 * i + 1]; }
   return { left, right };
+}
+/** Hands sound to FFmpeg, which writes it to one or more files: each entry of `outs` is the options of a file and its path. */
+export async function encode(x: { left: Float32Array; right: Float32Array }, rate: number, gain: number, outs: string[][]): Promise<void> {
+  const p = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'f32le', '-ar', String(rate), '-ac', '2', '-i', 'pipe:0', ...outs.flat()], { stdio: ['pipe', 'ignore', 'pipe'] }); let err = ''; p.stderr.on('data', (d) => (err = (err + d).slice(-4000))); p.stdin.on('error', () => {});
+  const closed = new Promise<number>((ok, bad) => { p.on('error', bad); p.on('close', (c) => ok(c ?? 1)); }), n = x.left.length, step = rate * 5;
+  for (let a = 0; a < n && p.exitCode === null; a += step) { const len = Math.min(step, n - a), b = new Float32Array(2 * len); for (let i = 0; i < len; i++) { b[2 * i] = x.left[a + i] * gain; b[2 * i + 1] = x.right[a + i] * gain; } if (!p.stdin.write(Buffer.from(b.buffer))) await Promise.race([new Promise((r) => p.stdin.once('drain', r)), closed]); }
+  p.stdin.end(); if (await closed) throw new Error(`The sound could not be saved: ${err.trim().split('\n').at(-1)}`);
 }
 export async function loudness(file: string): Promise<{ integrated: number; truePeak: number; range: number }> {
   const { stderr } = await ff([...SAFE, '-i', file, '-vn', '-af', 'ebur128=peak=true', '-f', 'null', '-']);
@@ -69,7 +76,7 @@ export async function loudness(file: string): Promise<{ integrated: number; true
 }
 
 /** Measures a finished file with FFmpeg. What counts as a fault is decided in shared/quality.ts. */
-export async function qualityCheck(file: string, expected: number | null, warnings: string[] = []): Promise<Qc> {
+export async function qualityCheck(file: string, expected: number | null, warnings: string[] = [], about: Pick<Measured, 'sung' | 'words'> = {}): Promise<Qc> {
   let p: Probe, errors: number;
   try {
     p = await probe(file); const { stderr } = await ff(['-v', 'error', ...SAFE, '-i', file, '-vn', '-f', 'null', '-']);
@@ -80,7 +87,7 @@ export async function qualityCheck(file: string, expected: number | null, warnin
   const tail = await ff([...SAFE, '-sseof', '-0.4', '-i', file, '-vn', '-af', 'volumedetect', '-f', 'null', '-']).catch(() => null);
   return grade({
     duration: p.duration, expected, errors, integrated: l.integrated, truePeak: l.truePeak, flat: Number(st.stderr.match(/Flat factor:\s*([\d.]+)/)?.[1] ?? 0),
-    gaps: starts.map((s, i) => [Math.max(0, s), ends[i] ?? p.duration] as const), endLevel: Number(tail?.stderr.match(/mean_volume: (-?[\d.]+)/)?.[1] ?? -99) + 10 * Math.log10(p.channels || 1), warnings, // FFmpeg gives the mean of the channels
+    gaps: starts.map((s, i) => [Math.max(0, s), ends[i] ?? p.duration] as const), endLevel: Number(tail?.stderr.match(/mean_volume: (-?[\d.]+)/)?.[1] ?? -99) + 10 * Math.log10(p.channels || 1), warnings, ...about, // FFmpeg gives the mean of the channels
   });
 }
 

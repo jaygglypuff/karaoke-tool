@@ -1,4 +1,4 @@
-import { cpus } from 'node:os';
+import { availableParallelism, cpus } from 'node:os';
 import { resolve } from 'node:path';
 import { existsSync } from 'node:fs';
 
@@ -43,6 +43,9 @@ export const env = {
   maxUploadBytes: num('MAX_UPLOAD_MB', 200) * 1024 * 1024,
   workerIo: num('WORKER_IO', 8),
   workerCpu: num('WORKER_CPU', 1),
+  /** Where the models for taking out the singer are, if they came with the installation. */
+  modelsDir: resolve(str('MODELS_DIR', `${str('DATA_DIR', './data')}/models`)),
+  voiceThreads: num('VOICE_THREADS', Math.min(4, availableParallelism())),
   renderProcesses: num('RENDER_PROCESSES', Math.min(4, Math.max(1, Math.floor(cpus().length / 2)))),
   /** open, closed, or first: the first person to register owns the studio and then it closes. */
   signups: str('SIGNUPS', railway ? 'first' : 'open'),

@@ -9,8 +9,8 @@ import { env } from '../env.ts';
 import { one, q } from '../db.ts';
 import { audit, UserError } from '../util.ts';
 import { LINK_MINUTES, makeLink, readLink } from '../services/links.ts';
-import { openRead, saveAsset, sizeCap, withTemp } from '../services/storage.ts';
-import { identifyAudio } from '../services/media.ts';
+import { openRead, sizeCap, withTemp } from '../services/storage.ts';
+import { takeFiles } from '../services/intake.ts';
 import { importCovers } from '../jobs/pipeline.ts';
 import { STATUSES } from '../../shared/types.ts';
 import { asUser, limit } from './auth.ts';
@@ -122,7 +122,7 @@ export async function mcpRoutes(app: FastifyInstance) {
     s.route({ method: ['PUT', 'POST'], url: '/link/cover/:token', handler: async (r) => {
       const id = readLink('cover', (r.params as any).token), p = id && (await one('SELECT * FROM projects WHERE id=$1', [id])); if (!p) throw gone(); limit(`up:${p.id}`, 20, 3600);
       const f = r.isMultipart() ? await r.file() : undefined, from = (f?.file ?? r.body) as Readable | undefined; if (!from) throw new UserError('Send the audio file as the body of the request.');
-      return withTemp(async (dir) => { const file = join(dir, 'in'); await pipeline(from, sizeCap(), createWriteStream(file)); return importFile(p, file); });
+      return withTemp(async (dir) => { const file = join(dir, 'in'); await pipeline(from, sizeCap(), createWriteStream(file)); return takeFiles(p, [{ file, name: 'The file' }]); });
     } });
   });
 }
@@ -130,9 +130,4 @@ export async function mcpRoutes(app: FastifyInstance) {
 const turns = new Map<string, Promise<unknown>>();
 function inTurn<T>(key: string, run: () => Promise<T>): Promise<T> {
   const p = (turns.get(key) ?? Promise.resolve()).then(run, run), done = p.catch(() => {}).then(() => { if (turns.get(key) === done) turns.delete(key); }); turns.set(key, done); return p;
-}
-/** One finished instrumental handed in as a file. */
-export async function importFile(p: any, file: string) {
-  const i = await identifyAudio(file), a = await saveAsset({ userId: p.user_id, projectId: p.id, kind: 'import', file, filename: `import${i.ext}`, mime: i.mime, duration: i.duration });
-  return importCovers(p, [{ assetId: a.id }]);
 }

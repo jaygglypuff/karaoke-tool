@@ -2,7 +2,7 @@ import type { Report, Section } from './types.ts';
 import { RATE } from './pcm.ts';
 
 // ---------- FFT ----------
-function makeFft(n: number) {
+export function makeFft(n: number) {
   const cos = new Float64Array(n / 2), sin = new Float64Array(n / 2), rev = new Uint32Array(n), bits = Math.log2(n);
   for (let i = 0; i < n / 2; i++) { cos[i] = Math.cos((2 * Math.PI * i) / n); sin[i] = Math.sin((2 * Math.PI * i) / n); }
   for (let i = 0; i < n; i++) { let r = 0; for (let b = 0; b < bits; b++) if (i & (1 << b)) r |= 1 << (bits - 1 - b); rev[i] = r; }

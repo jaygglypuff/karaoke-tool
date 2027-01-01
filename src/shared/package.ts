@@ -7,7 +7,7 @@ interface AssetLike { filename: string; mime: string; bytes: number | string }
 export interface Contents<A extends AssetLike> {
   project: { name: string; settings: unknown; rights: unknown };
   song: { title: string; artist?: string | null; album?: string | null; year?: number | null; version?: string | null; isrc?: string | null };
-  source?: A | null; mp3?: A | null; lossless?: A | null; video?: A | null; thumbnail?: A | null;
+  source?: A | null; /** The cover with its singer. */ sung?: A | null; mp3?: A | null; lossless?: A | null; video?: A | null; thumbnail?: A | null;
   cover?: { version_no: number; caption: string; reference_mode: string; prompt_id: string | null; qc: unknown } | null;
   lyrics?: { body: string } | null; lines?: Line[] | null; prompts: { id: string; name: string; caption: string; exclusions: string }[]; report?: unknown; design?: unknown;
   /** Only the browser version adds this: everything needed to open the song again from its ZIP file. */
@@ -18,7 +18,7 @@ export function layout<A extends AssetLike>(c: Contents<A>, outputs: string[] = 
   const s = c.song, root = [safeName(s.artist || 'Unknown Artist'), safeName(s.title)], out: FileOf<A>[] = [], t = safeName(s.title);
   const file = (kind: string, folder: string, a?: A | null) => { if (a && outputs.includes(kind)) out.push({ path: [...root, folder, a.filename], mime: a.mime, bytes: Number(a.bytes), asset: a }); };
   const text = (folder: string, name: string, body: string, mime = 'text/plain') => out.push({ path: [...root, folder, name], mime, bytes: new TextEncoder().encode(body).length, text: body });
-  file('original', 'Original Audio', c.source); file('instrumental', 'Generated Instrumental', c.mp3); file('instrumental', 'Generated Instrumental', c.lossless); file('video', 'Karaoke Video', c.video); file('thumbnail', 'Thumbnail', c.thumbnail);
+  file('original', 'Original Audio', c.source); file('instrumental', 'Sung Cover', c.sung); file('instrumental', 'Generated Instrumental', c.mp3); file('instrumental', 'Generated Instrumental', c.lossless); file('video', 'Karaoke Video', c.video); file('thumbnail', 'Thumbnail', c.thumbnail);
   if (outputs.includes('lyrics')) { if (c.lyrics) text('Lyrics', `${t}.txt`, c.lyrics.body); if (c.lines) { text('Lyrics', `${t}.lrc`, toLrc(c.lines, s as any, true)); text('Lyrics', `${t}.srt`, toSrt(c.lines)); } }
   if (outputs.includes('prompt') && c.prompts.length) text('Prompts', 'Arrangements.txt', c.prompts.map((x) => `${x.name}${x.id === c.cover?.prompt_id ? ' (used for this version)' : ''}\n${x.caption}\nAvoid: ${x.exclusions}\n`).join('\n'));
   if (outputs.includes('metadata')) {

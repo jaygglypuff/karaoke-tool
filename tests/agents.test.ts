@@ -75,10 +75,11 @@ test('six chats and three workers finish twelve songs, with a worker killed half
   };
   const all = Promise.all(Array.from({ length: 6 }, agent)); const held = await until('work on the first worker', async () => (await s.db.query(`SELECT count(*)::int n FROM jobs WHERE status='running' AND type='cover' AND locked_by LIKE $1`, [`%-${workers[0].pid}-%`])).rows[0].n || null, 30);
   workers[0].kill('SIGKILL'); await s.db.query(`UPDATE jobs SET locked_until=now()+interval '2 seconds' WHERE status='running' AND locked_by LIKE $1`, [`%-${workers[0].pid}-%`]); expect(held).toBeGreaterThan(0); // the lease is a minute long; shortened for the test
-  await all; for (const id of ids) { const p = await c.reach(id, 'awaiting_review', 90); expect(p.covers.map((x: any) => x.status)).toEqual(['ready', 'ready']); }
+  await all; for (const id of ids) { await c.reach(id, 'awaiting_review', 90); await until('both versions', async () => (await c.project(id)).covers.every((x: any) => x.status === 'ready'), 90); expect((await c.project(id)).covers).toHaveLength(2); }
   expect([...made.values()]).toEqual(Array(12).fill(1)); // each song was paid for once
   const files = await s.db.query(`SELECT count(*)::int n FROM assets WHERE kind='instrumental' AND project_id=ANY($1)`, [ids]); expect(files.rows[0].n).toBe(48); // 2 versions, each as MP3 and WAV: nothing stored twice
-  expect((await s.db.query(`SELECT count(*)::int n FROM jobs WHERE status IN ('queued','running')`)).rows[0].n).toBe(0); const bell = (await c.get('/api/notifications')).items.filter((x: any) => x.kind === 'awaiting_cover' && !x.read_at); expect(bell.length).toBeLessThan(4); // one line for many songs, not one each
+  expect((await s.db.query(`SELECT kind, meta FROM assets WHERE kind IN ('import','sung','voice') AND project_id=ANY($1)`, [ids])).rows).toEqual([]); // and nothing left over
+  await until('the last jobs', async () => !(await s.db.query(`SELECT count(*)::int n FROM jobs WHERE status IN ('queued','running')`)).rows[0].n, 30); const bell = (await c.get('/api/notifications')).items.filter((x: any) => x.kind === 'awaiting_cover' && !x.read_at); expect(bell.length).toBeLessThan(4); // one line for many songs, not one each
 }, 180_000);
 
 test('a chat is told when nothing is running in the background', async () => {

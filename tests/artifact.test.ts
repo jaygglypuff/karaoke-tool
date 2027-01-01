@@ -51,7 +51,7 @@ test('deleting counts everywhere and does not come back; a backup brings it back
   await a.send('/api/restore', new File([zip], 'backup.zip')); await a.until('back in the account', () => acc.docs.get(id)?.song); await b.until('back on the other device', () => b.store.getSong(id)?.away); await settle(300); expect((await a.song(id)).status).toBe('completed'); expect(a.store.has((await a.song(id)).source_asset_id)).toBe(true);
 });
 test('an old backup fills in the files but not the old words', async () => {
-  const acc = new Account(), a = await device({ account: acc }), id = await a.make(), zip = await a.backup.pack(a.store.allSongs(), true); await a.words(id, 'Newer words'); await a.until('saved', () => acc.docs.get(id)?.song.lyrics.body === 'Newer words');
+  const acc = new Account(), a = await device({ account: acc }), id = await a.make(), zip = await a.backup.pack(a.store.allSongs(), true); await a.words(id, 'Newer words'); await a.until('saved', () => acc.docs.get(id)?.song.lyrics?.body === 'Newer words');
   const b = await device({ account: acc }); await b.send('/api/restore', new File([zip], 'backup.zip')); await b.until('the newer words win', () => b.store.getSong(id)?.lyrics?.body === 'Newer words'); expect(acc.docs.get(id).song.lyrics.body).toBe('Newer words'); expect((await b.song(id)).away).toBeUndefined();
   const c = await device({ account: acc }); await c.until('arrived', () => c.store.getSong(id)?.away); await c.send('/api/restore', new File([zip], 'backup.zip')); const s = await c.song(id); expect(s.away).toBeUndefined(); expect(s.lyrics.body).toBe('Newer words'); expect(s.renders.some((r: any) => r.video_asset_id && c.store.has(r.video_asset_id)), 'its finished video came along').toBe(true);
 });
