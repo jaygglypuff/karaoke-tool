@@ -108,6 +108,21 @@ the pipeline stops at `awaiting_cover` instead of ordering. A delivery becomes a
 through the same `cover` job, so quality checks, naming, retries and approval are shared. ACE Music's connector is used by Claude
 directly; the studio never talks to it. Recordings are handed over as signed links that expire after two hours.
 
+How chats and workers share the work:
+
+- **One chat per song.** `start_cover` holds a song for 30 minutes (`projects.making_until`) and is the only tool that hands out
+  the recording. A second chat is told that the song is taken, so credits are spent once. `report_problem`, a delivery, the user,
+  or the end of the 30 minutes frees it.
+- **One worker per job.** Workers claim jobs with `FOR UPDATE SKIP LOCKED` and a one-minute lease. If a worker dies, another one
+  takes the job again and first removes files the dead one left behind.
+- **The chat hears the result.** `deliver_cover` waits up to 50 seconds for the workers and reports each file, and says so when
+  no worker is running. A failed file never blocks a good one, and its link can be tried again from the song page.
+- **Nothing expires in the queue.** Delivered links are fetched at once, also for a paused song.
+- Claude apps may shorten or hide a connector's instructions, so each tool's answer also says what comes next.
+
+`tests/agents.test.ts` runs several chats and workers at once and kills a worker half-way. `npm run test:agents` does it with real
+Claude agents and a stand-in ACE Music; it needs the `claude` command and uses your Claude plan.
+
 ## Web app
 
 `src/web`. One shell renders either the desktop or the phone layout around the same mounted page, so turning a phone

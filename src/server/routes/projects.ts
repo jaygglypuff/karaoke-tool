@@ -11,7 +11,7 @@ import { getAsset, openRead, removeObject, saveAsset, toLocal, withTemp } from '
 import { probe } from '../services/media.ts';
 import { attachSource, projectFiles } from '../jobs/handlers.ts';
 import { importFile } from './mcp.ts';
-import { advance, approveCover, designFor, importCovers, newCover, newRender, retry } from '../jobs/pipeline.ts';
+import { advance, approveCover, designFor, importCovers, newCover, newRender, releaseCover, retry, startCover } from '../jobs/pipeline.ts';
 import { enqueue } from '../jobs/queue.ts';
 import { aceAccount } from '../services/ace.ts';
 import { DesignSchema, LinesSchema, RightsSchema, SettingsSchema } from '../../shared/schema.ts';
@@ -157,10 +157,22 @@ export function projectRoutes(app: FastifyInstance) {
     else out = await importCovers(p, z.object({ urls: z.array(z.url({ protocol: /^https?$/ }).max(4000)).min(1).max(4) }).parse(r.body).urls.map((url) => ({ url })));
     await audit(r.user.id, 'cover.imported', p.id, out); return out;
   });
+  /** Claude takes a song before it makes the cover, so that two chats never pay for the same one. */
+  app.post('/api/projects/:id/covers/start', async (r) => {
+    const p = await mine(r), { again } = z.object({ again: z.boolean().default(false) }).parse(r.body ?? {});
+    if (!p.source_asset_id || !p.rights) throw new UserError('Add a recording and confirm your rights first.'); if (!p.prompt_id) throw new UserError('This song is still being analyzed. Try again in a minute.');
+    if (p.paused || p.cancelled) throw new UserError(`This song is ${p.cancelled ? 'cancelled' : 'paused'}. The user can resume it on its page.`); return startCover(p, again);
+  });
+  app.post('/api/projects/:id/covers/release', async (r) => { const p = await mine(r), { problem } = z.object({ problem: z.string().trim().min(1).max(300).optional() }).parse(r.body ?? {}); await releaseCover(p.id, problem && `Claude could not make this cover: ${problem}`); await audit(r.user.id, 'cover.released', p.id, { problem }); return { ok: true }; });
   const needApi = async (r: FastifyRequest) => { if (!(await aceAccount(r.user.id))) throw new UserError('This needs a paid ACE Music API key, which this studio does not use.', 409, 'not_configured'); };
   const cover = async (r: FastifyRequest, p: Row) => { const c = await one('SELECT * FROM covers WHERE id=$1 AND project_id=$2', [Id.parse((r.params as any).cover), p.id]); if (!c) throw new UserError('Version not found.', 404); return c; };
   app.post('/api/projects/:id/covers/:cover/approve', async (r) => { const p = await mine(r), c = await cover(r, p); if (c.status !== 'ready') throw new UserError('That version is not finished.'); await approveCover(c.id, r.user.email); await update('projects', p.id, { cover_id: c.id }); await audit(r.user.id, 'cover.approved', c.id); await advance(p.id, { clear: true }); return { ok: true }; });
   app.post('/api/projects/:id/covers/:cover/select', async (r) => { const p = await mine(r), c = await cover(r, p); await update('projects', p.id, { cover_id: c.id }); await advance(p.id, { clear: true }); return { ok: true }; });
+  app.post('/api/projects/:id/covers/:cover/fetch-again', async (r) => {
+    const p = await mine(r), c = await cover(r, p); if (c.origin !== 'import' || c.status !== 'failed' || !c.import?.url) throw new UserError('There is no link to try again for this version.');
+    await update('covers', c.id, { status: 'queued', error: null }); if ((await one('SELECT status FROM covers WHERE id=$1', [p.cover_id]))?.status !== 'ready') await update('projects', p.id, { cover_id: c.id });
+    await enqueue({ type: 'cover', userId: r.user.id, projectId: p.id, payload: { coverId: c.id, inflight: true }, dedupe: `cover:${c.id}` }); await advance(p.id, { clear: true }); return { ok: true };
+  });
   app.post('/api/projects/:id/covers/:cover/vocal-check', async (r) => { await needApi(r); const p = await mine(r), c = await cover(r, p); await enqueue({ type: 'vocal_check', userId: r.user.id, projectId: p.id, payload: { coverId: c.id } }); await emit(r.user.id, 'project', p.id); return { ok: true }; });
   app.post('/api/projects/:id/detailed', async (r) => { await needApi(r); const p = await mine(r); await update('projects', p.id, { settings: { ...p.settings, detailed: true } }); await q('UPDATE syncs SET lyrics_version=0 WHERE project_id=$1 AND method NOT LIKE $2', [p.id, 'Edited%']); await advance(p.id); return { ok: true }; });
 

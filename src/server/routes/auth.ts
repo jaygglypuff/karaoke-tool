@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import nodemailer from 'nodemailer';
 import { env } from '../env.ts';
-import { insert, one, q, tx, update, type Row } from '../db.ts';
+import { insert, one, q, tx, update, type Row, type Tx } from '../db.ts';
 import { audit, checkPassword, getJson, hashPassword, seal, sha256, token, UserError } from '../util.ts';
 import { accountLabel, authorizeUrl, configured, exchange, facebookConnect, FAMILY, PROVIDER_NAME } from '../services/connect.ts';
 
@@ -25,7 +25,12 @@ async function signIn(req: FastifyRequest, rep: FastifyReply, userId: string) {
   const t = token(); await insert('sessions', { token_hash: sha256(t), user_id: userId, user_agent: (req.headers['user-agent'] ?? '').slice(0, 200), expires_at: new Date(Date.now() + DAYS * 86400_000) });
   setCookie(rep, t, DAYS * 86400);
 }
-const signupsOpen = async () => env.signups === 'first' ? !(await one('SELECT 1 FROM users LIMIT 1')) : env.signups !== 'closed';
+const signupsOpen = async (c?: Tx) => env.signups === 'first' ? !(await one('SELECT 1 FROM users LIMIT 1', [], c)) : env.signups !== 'closed';
+/** When only the first person may sign up, two people doing so at the same moment wait for each other, and the second is refused. */
+const addUser = (values: Row, also?: (id: string, c: Tx) => Promise<unknown>) => tx(async (c) => {
+  if (env.signups === 'first') await c.query(`SELECT pg_advisory_xact_lock(hashtext('first account'))`); if (!(await signupsOpen(c))) throw new UserError('New accounts are closed on this server.', 403);
+  const u = await insert('users', values, c); await also?.(u.id, c); return u;
+});
 // Lets a connected app's request reuse the ordinary routes inside this process. The secret never leaves memory.
 const inside = token();
 export const asUser = (userId: string) => ({ 'x-kcs-inside': `${inside}.${userId}` });
@@ -48,7 +53,7 @@ export function publicAuth(app: FastifyInstance) {
   app.post('/api/auth/register', async (req, rep) => {
     limit(`reg:${req.ip}`, 10, 3600); if (!(await signupsOpen())) throw new UserError('New accounts are closed on this server.', 403);
     const b = z.object({ email: Email, password: Password, name: z.string().trim().min(1, 'Enter your name.').max(80) }).parse(req.body);
-    const u = await insert('users', { email: b.email, name: b.name, password_hash: await hashPassword(b.password) }).catch((e) => { if (e.code === '23505') throw new UserError('There is already an account with that email. Sign in instead.', 409); throw e; });
+    const u = await addUser({ email: b.email, name: b.name, password_hash: await hashPassword(b.password) }).catch((e) => { if (e.code === '23505') throw new UserError('There is already an account with that email. Sign in instead.', 409); throw e; });
     await signIn(req, rep, u.id); await audit(u.id, 'account.created'); return publicUser(u);
   });
   app.post('/api/auth/login', async (req, rep) => {
@@ -94,7 +99,7 @@ export function publicAuth(app: FastifyInstance) {
         if (!id) {
           const have = await one('SELECT id FROM users WHERE lower(email)=$1', [g.email.toLowerCase()]); if (have) return fail('There is already an account with that email. Sign in with your password.'); // no silent linking: our emails are not verified
           if (!(await signupsOpen())) return fail('New accounts are closed on this server.');
-          id = (await insert('users', { email: g.email.toLowerCase(), name: g.name ?? g.email })).id; await insert('login_identities', { provider: 'google', subject: g.sub, user_id: id });
+          id = (await addUser({ email: g.email.toLowerCase(), name: g.name ?? g.email }, (user_id, c) => insert('login_identities', { provider: 'google', subject: g.sub, user_id }, c))).id;
         }
         await signIn(req, rep, id); return rep.redirect('/');
       }

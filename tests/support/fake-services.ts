@@ -7,7 +7,7 @@ export async function fakeServices(): Promise<FakeServices> {
   const body = async (r: IncomingMessage) => { const c: Buffer[] = []; for await (const x of r) c.push(x as Buffer); return Buffer.concat(c); }; let n = 0; const sessions = new Map<string, any>();
   const srv = createServer(async (req, res) => {
     const u = new URL(req.url!, 'http://x'), p = u.pathname, data = await body(req), json = (o: unknown, c = 200, h = {}) => { res.writeHead(c, { 'content-type': 'application/json', ...h }); res.end(JSON.stringify(o)); };
-    const file = f.files.get(p); if (file) { res.writeHead(200, { 'content-type': file[1] }); return res.end(file[0]); }
+    const file = f.files.get(p); if (file) { res.writeHead(200, { 'content-type': file[1] }); return res.end(file[0]); } if (p.startsWith('/93.184.216.34/')) { res.writeHead(404); return res.end(); }
     if (p === '/itunes.apple.com/search') return json({ results: f.catalogue(u.searchParams.get('term')!) }); if (p.startsWith('/musicbrainz.org')) return json({ recordings: [] });
     if (p === '/www.youtube.com/oembed') return json({ title: 'Test Artist - Linked Song (Official Video)', author_name: 'Test Artist', thumbnail_url: 'https://i.ytimg.com/x.jpg' });
     if (p === '/oauth2.googleapis.com/token') return json({ access_token: 'g-token', refresh_token: 'g-refresh', expires_in: 3600 }); if (p === '/openidconnect.googleapis.com/v1/userinfo') return json({ sub: '1', email: 'studio@example.com', email_verified: true, name: 'Studio' });

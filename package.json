@@ -16,7 +16,8 @@
     "start:worker": "node --import tsx src/server/worker.ts",
     "migrate": "node --import tsx src/server/migrate.ts",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:agents": "node --import tsx tests/live/agents.mts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.25.0",

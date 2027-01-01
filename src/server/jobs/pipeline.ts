@@ -22,16 +22,19 @@ async function snapshot(p: Row, c: Tx): Promise<Snapshot & { design?: Row; cover
   return {
     paused: p.paused, cancelled: p.cancelled, auto: p.auto, api: !!(await aceAccount(p.user_id, c)), song: { confirmed: !!s.confirmed_at, candidates: s.candidates.length, searched: !!s.external.searched },
     source: !!p.source_asset_id, sourceUrl: !!set.sourceUrl, rights: !!p.rights, analyzed: !!an, detailWanted: !!set.detailed && !an?.detailed, prompt: !!p.prompt_id,
-    cover: cover ? { status: cover.status, approved: !!cover.approved_at, qc: cover.qc?.verdict ?? null } : null, wantsVideo: set.wantsVideo !== false,
+    cover: cover ? { status: cover.status, approved: !!cover.approved_at, qc: cover.qc?.verdict ?? null, error: cover.error } : null, making: !!p.making_until && +p.making_until > Date.now(), problem: p.maker_note ?? (cover?.status === 'failed' ? `The last cover could not be used: ${cover.error}` : null), wantsVideo: set.wantsVideo !== false,
     lyrics: !!ly, lyricsReviewed: !!ly?.reviewed, synced: !!sync, syncCurrent: sync?.lyrics_version === ly?.version, render: !rn ? 'none' : rn.status === 'done' ? 'done' : rn.status === 'failed' ? 'failed' : rn.status === 'superseded' ? 'none' : 'active',
     liveJob: live?.type ?? null, failedJob: failed ? { type: failed.type, error: failed.error } : null, coverRow: cover,
   };
 }
 
+/** One change to a project at a time, across all processes. Held until the transaction ends. */
+const lock = (projectId: string, c: Tx) => c.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`project:${projectId}`]);
+
 /** Looks at where a project is and starts the next piece of work. Safe to call any number of times. */
 export async function advance(projectId: string, opts: { clear?: boolean } = {}): Promise<void> {
   await tx(async (c) => {
-    await c.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`project:${projectId}`]);
+    await lock(projectId, c);
     const p = await one('SELECT * FROM projects WHERE id=$1', [projectId], c); if (!p) return;
     if (opts.clear) await c.query(`UPDATE jobs SET status='dismissed' WHERE project_id=$1 AND status='failed' AND type=ANY($2)`, [projectId, PIPELINE]);
     for (let i = 0; i < 3; i++) {
@@ -45,15 +48,18 @@ export async function advance(projectId: string, opts: { clear?: boolean } = {})
       }
       const changed = p.status !== step.status;
       await c.query('UPDATE projects SET status=$2, status_note=$3, updated_at=CASE WHEN $4 THEN now() ELSE updated_at END WHERE id=$1', [projectId, step.status, step.note ?? null, changed]);
-      if (changed) await onChange(p, step.status, step.note, c);
+      if (changed) await onChange(p, step.status, step.note, s.problem, c);
       await emit(p.user_id, 'project', projectId, c);
       return;
     }
   });
 }
 const SAY: Partial<Record<Status, string>> = { awaiting_confirmation: 'Choose the right recording', awaiting_source: 'Recording needed', awaiting_arrangement: 'Arrangement ready to review', awaiting_cover: 'Ready for Claude', awaiting_review: 'Instrumental ready: please listen', awaiting_lyrics: 'Lyrics needed', ready_to_render: 'Lyrics synchronized: ready to render', completed: 'Finished', failed: 'Something went wrong' };
-async function onChange(p: Row, st: Status, note: string | undefined, c: Tx) {
-  if (SAY[st] && (st === 'completed' || NEEDS_YOU.includes(st))) await notify(p.user_id, st, `${SAY[st]} · ${p.name}`, note, p.id, c);
+async function onChange(p: Row, st: Status, note: string | undefined, problem: string | null, c: Tx) {
+  const ready = st === 'awaiting_cover' && !problem ? (await one(`SELECT count(*)::int n FROM projects WHERE user_id=$1 AND status='awaiting_cover' AND NOT archived`, [p.user_id], c))!.n : 0;
+  if (ready > 1) { // one line for all of them, not one for each
+    await c.query(`DELETE FROM notifications WHERE user_id=$1 AND kind='awaiting_cover' AND read_at IS NULL`, [p.user_id]); await notify(p.user_id, st, `${ready} songs are ready for Claude`, 'Ask Claude to make the covers that are waiting.', null, c);
+  } else if (SAY[st] && (st === 'completed' || NEEDS_YOU.includes(st))) await notify(p.user_id, st, `${SAY[st]} · ${p.name}`, note, p.id, c);
   if (st === 'completed') for (const k of await q(`SELECT id FROM connections WHERE user_id=$1 AND is_default AND status='connected' AND provider IN ('google-drive','dropbox','onedrive','s3')`, [p.user_id], c))
     await enqueue({ type: 'cloud', userId: p.user_id, projectId: p.id, payload: { connectionId: k.id }, dedupe: `cloud:${p.id}:${k.id}` }, c);
 }
@@ -65,17 +71,37 @@ export async function newCover(p: Row, promptId: string, c: Tx): Promise<Row> {
   await c.query('UPDATE projects SET cover_id=$2, prompt_id=$3, updated_at=now() WHERE id=$1', [p.id, cv.id, pr.id]);
   return cv;
 }
+/** How long a chat may take between starting a cover and delivering it. */
+const HOLD = '30 minutes';
+/** A Claude chat takes a song before it spends credits on it. With `again` it goes on although the song was taken or made before. */
+export async function startCover(p: Row, again = false): Promise<{ started: boolean; why?: 'taken' | 'made'; minutes?: number }> {
+  const r = await tx(async (c) => {
+    await lock(p.id, c); const now = (await one(`SELECT making_until>now() AS taken, round(extract(epoch FROM now()-making_since)/60)::int AS minutes FROM projects WHERE id=$1`, [p.id], c))!;
+    if (!again && now.taken) return { started: false, why: 'taken' as const, minutes: now.minutes };
+    if (!again && (await one(`SELECT 1 FROM covers WHERE project_id=$1 AND status<>'failed' LIMIT 1`, [p.id], c))) return { started: false, why: 'made' as const };
+    await c.query(`UPDATE projects SET making_since=CASE WHEN making_until>now() THEN making_since ELSE now() END, making_until=now()+interval '${HOLD}', maker_note=NULL WHERE id=$1`, [p.id]); return { started: true };
+  });
+  if (r.started) await advance(p.id); return r;
+}
+/** The chat gave up, or the user says it has stopped. The song is free for the next one. */
+export async function releaseCover(projectId: string, problem?: string) {
+  await q('UPDATE projects SET making_since=NULL, making_until=NULL, maker_note=$2 WHERE id=$1', [projectId, problem ?? null]); await advance(projectId);
+}
+/** Chats can be closed half-way. Their songs become free again when the time is up. */
+export async function releaseForgotten(): Promise<string[]> {
+  const gone = (await q(`UPDATE projects SET making_since=NULL, making_until=NULL, maker_note='Claude started this cover but did not deliver it.' WHERE making_until<now() RETURNING id`)).map((x) => x.id); for (const id of gone) await advance(id); return gone;
+}
 /** Takes finished instrumentals made outside the studio. Each becomes a version; an approved one stays in use until the user picks another. */
 export async function importCovers(p: Row, items: { url?: string; assetId?: string }[]): Promise<{ versions: number[] }> {
   if (!p.source_asset_id || !p.rights) throw new UserError('Add a recording and confirm your rights first.'); if (!p.prompt_id) throw new UserError('This song is still being analyzed. Try again in a minute.');
   const bare = (u: string) => u.split('?')[0], versions = await tx(async (c) => {
-    await c.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`project:${p.id}`]); const now = (await one('SELECT * FROM projects WHERE id=$1', [p.id], c))!, current = now.cover_id ? await one('SELECT * FROM covers WHERE id=$1', [now.cover_id], c) : undefined;
+    await lock(p.id, c); const now = (await one('SELECT * FROM projects WHERE id=$1', [p.id], c))!, current = now.cover_id ? await one('SELECT * FROM covers WHERE id=$1', [now.cover_id], c) : undefined;
     const had = await q(`SELECT version_no, import FROM covers WHERE project_id=$1 AND origin='import' AND status<>'failed'`, [p.id], c), out: number[] = []; let first: string | null = null;
     for (const i of items) {
       const same = i.url && had.find((h) => h.import.url && bare(h.import.url) === bare(i.url!)); if (same) { out.push(same.version_no); continue; } // the same delivery sent twice
-      const cv = await newCover({ ...now }, now.prompt_id, c); await update('covers', cv.id, { origin: 'import', import: i }, c); await enqueue({ type: 'cover', userId: p.user_id, projectId: p.id, payload: { coverId: cv.id }, dedupe: `cover:${cv.id}` }, c); first ??= cv.id; out.push(cv.version_no); had.push({ version_no: cv.version_no, import: i });
+      const cv = await newCover({ ...now }, now.prompt_id, c); await update('covers', cv.id, { origin: 'import', import: i }, c); await enqueue({ type: 'cover', userId: p.user_id, projectId: p.id, payload: { coverId: cv.id, inflight: true }, dedupe: `cover:${cv.id}` }, c); first ??= cv.id; out.push(cv.version_no); had.push({ version_no: cv.version_no, import: i });
     }
-    await c.query('UPDATE projects SET cover_id=$2 WHERE id=$1', [p.id, current && (current.approved_at || !first) ? current.id : first ?? now.cover_id]); return out;
+    await c.query('UPDATE projects SET cover_id=$2, making_since=NULL, making_until=NULL, maker_note=NULL WHERE id=$1', [p.id, current && (current.approved_at || !first) ? current.id : first ?? now.cover_id]); return out;
   });
   await advance(p.id, { clear: true }); return { versions };
 }
@@ -94,7 +120,13 @@ export async function newRender(p: Row, kind: 'full' | 'preview', c?: Tx) {
 }
 /** Called when a pipeline job has failed for good. */
 export async function onJobFailed(job: Row, error: string) {
-  if (job.payload.coverId) await q(`UPDATE covers SET status='failed', error=$2 WHERE id=$1 AND status<>'ready'`, [job.payload.coverId, error]);
+  if (job.payload.coverId) {
+    const cv = await one(`UPDATE covers SET status='failed', error=$2 WHERE id=$1 AND status<>'ready' RETURNING origin`, [job.payload.coverId, error]);
+    if (cv?.origin === 'import') { // the version carries the error; the song itself goes on with another delivered file, if there is one
+      await q(`UPDATE jobs SET status='dismissed' WHERE id=$1 AND status='failed'`, [job.id]);
+      await q(`UPDATE projects SET cover_id=x.id FROM (SELECT id FROM covers WHERE project_id=$1 AND status<>'failed' ORDER BY status='ready' DESC, version_no LIMIT 1) x WHERE projects.id=$1 AND projects.cover_id=$2`, [job.project_id, job.payload.coverId]);
+    }
+  }
   if (job.payload.renderId) await q(`UPDATE renders SET status='failed', error=$2 WHERE id=$1`, [job.payload.renderId, error]);
   if (job.payload.publicationId) await q(`UPDATE publications SET status='failed', error=$2 WHERE id=$1 AND remote_id IS NULL`, [job.payload.publicationId, error]);
   if (job.project_id && !PIPELINE.includes(job.type)) await notify(job.user_id, 'task_failed', `${{ cloud: 'Cloud copy', publish: 'Publishing', preview: 'Preview', describe: 'Lyrics transcription', vocal_check: 'Vocal check' }[job.type as string] ?? 'Task'} failed`, error, job.project_id);

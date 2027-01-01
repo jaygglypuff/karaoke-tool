@@ -45,6 +45,8 @@ Settings shows the addresses to copy. In Claude, add two custom connectors, **AC
 
 Claude gets a link to your recording that works for two hours. It cannot confirm rights, approve covers or publish. You can also make a cover on acemusic.ai yourself and add the file on the song's page.
 
+You can run several chats at once. Each one takes its own songs, so none is made or paid for twice. If you close a chat half-way, its song is free again after 30 minutes, or at once with **Claude has stopped** on the song's page.
+
 ## Install with Docker
 
 You need Docker with Compose. Plan for at least 2 CPU cores and 4 GB of memory. Rendering uses every core you give it.

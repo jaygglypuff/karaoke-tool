@@ -7,7 +7,7 @@ import { migrate, one, pool, q, type Row } from './db.ts';
 import { FatalError, Later, UserError } from './util.ts';
 import { claim, heartbeat, PIPELINE, progress, recover } from './jobs/queue.ts';
 import { handlers } from './jobs/handlers.ts';
-import { advance, onJobFailed } from './jobs/pipeline.ts';
+import { advance, onJobFailed, releaseForgotten } from './jobs/pipeline.ts';
 
 const me = `${hostname()}-${process.pid}-${randomUUID().slice(0, 6)}`;
 const pace = env.test ? 0.05 : 1; // tests wait less between polls
@@ -55,8 +55,9 @@ async function housekeeping() {
   while (!stopping) {
     try {
       for (const j of await recover()) { log({ level: 'warn', job: j.id, outcome: 'recovered after lost worker' }); if (j.project_id) await advance(j.project_id); }
+      for (const id of await releaseForgotten()) log({ level: 'warn', project: id, outcome: 'cover started in a chat but never delivered' });
       // A project that should be moving but has no job (a crash between two commits) is picked up again.
-      for (const p of await q(`SELECT p.id FROM projects p WHERE NOT p.paused AND NOT p.cancelled AND p.status IN ('waiting','researching','analyzing','generating','synchronizing','rendering') AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.project_id=p.id AND j.status IN ('queued','running') AND j.type=ANY($1)) LIMIT 50`, [PIPELINE])) await advance(p.id);
+      for (const p of await q(`SELECT p.id FROM projects p WHERE NOT p.paused AND NOT p.cancelled AND p.making_until IS NULL AND p.status IN ('waiting','researching','analyzing','generating','synchronizing','rendering') AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.project_id=p.id AND j.status IN ('queued','running') AND j.type=ANY($1)) LIMIT 50`, [PIPELINE])) await advance(p.id);
       await q(`DELETE FROM sessions WHERE expires_at<now()`); await q(`DELETE FROM oauth_states WHERE expires_at<now()`); await q(`DELETE FROM app_tokens WHERE expires_at<now()`); await q(`DELETE FROM app_grants g WHERE created_at<now()-interval '1 day' AND NOT EXISTS (SELECT 1 FROM app_tokens t WHERE t.grant_id=g.id)`); await q(`DELETE FROM jobs WHERE status IN ('done','dismissed') AND finished_at<now()-interval '30 days'`);
       await q(`INSERT INTO workers (id) VALUES ($1) ON CONFLICT (id) DO UPDATE SET seen_at=now()`, [me]); await q(`DELETE FROM workers WHERE seen_at<now()-interval '1 hour'`);
       const work = join(env.dataDir, 'work'); for (const d of await readdir(work).catch(() => [])) if (Date.now() - (await stat(join(work, d))).mtimeMs > 3 * 86400_000) await rm(join(work, d), { recursive: true, force: true });

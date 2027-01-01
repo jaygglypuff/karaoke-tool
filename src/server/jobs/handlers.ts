@@ -93,7 +93,8 @@ export const handlers: Record<string, Handler> = {
   },
 
   async cover(c) {
-    const p = await load(c), cv = (await one('SELECT * FROM covers WHERE id=$1', [c.job.payload.coverId]))!; if (cv.status === 'ready') return; if (cv.origin === 'import') return importCover(c, p, cv);
+    const p = await load(c), cv = (await one('SELECT * FROM covers WHERE id=$1', [c.job.payload.coverId]))!; if (cv.status === 'ready') { await analyzeAsset((await one('SELECT * FROM assets WHERE id=$1', [cv.mp3_asset_id]))!); return dropUpload(cv); } // done before its worker stopped: only tidying up is left
+    await dropLeftovers(p, cv); if (cv.origin === 'import') return importCover(c, p, cv);
     const src = (await one('SELECT * FROM assets WHERE id=$1', [cv.source_asset_id]))!, lossless = settings(p).lossless === undefined ? 'flac' : settings(p).lossless;
     const want = Math.min(360, Math.max(30, Math.round(src.duration_sec)));
     // No `lyrics` field: that is how the API defines an instrumental.
@@ -211,8 +212,13 @@ async function importCover(c: Ctx, p: Row, cv: Row) {
     await update('covers', cv.id, { status: 'ready', mp3_asset_id: ma.id, lossless_asset_id: ha?.id ?? null, duration_sec: i.duration, qc, error: null });
     await usage(p.user_id, 'audio_seconds', i.duration, 0, p.id); await analyzeAsset(ma);
   });
-  if (held) { await q('DELETE FROM assets WHERE id=$1', [held.id]); await removeObject(held.storage_key).catch(() => {}); }
+  await dropUpload(cv);
 }
+const drop = async (rows: Row[]) => { for (const a of rows) await removeObject(a.storage_key).catch(() => {}); };
+/** A worker that died between storing a file and recording it leaves that file behind. */
+const dropLeftovers = async (p: Row, cv: Row) => drop(await q(`DELETE FROM assets WHERE project_id=$1 AND kind='instrumental' AND meta->>'coverId'=$2 RETURNING storage_key`, [p.id, cv.id]));
+/** The file as it was handed in is not needed once the version is stored. */
+const dropUpload = async (cv: Row) => { if (cv.import?.assetId) await drop(await q(`DELETE FROM assets WHERE id=$1 AND kind='import' RETURNING storage_key`, [cv.import.assetId])); };
 
 export async function attachSource(p: Row, file: string, name: string): Promise<Row> {
   const info = await identifyAudio(file), a = await saveAsset({ userId: p.user_id, projectId: p.id, kind: 'source', file, filename: safeName(name).replace(/\.[a-z0-9]{1,5}$/i, '') + info.ext, mime: info.mime, duration: info.duration, meta: { codec: info.codec, sampleRate: info.sampleRate, channels: info.channels, bitRate: info.bitRate } });

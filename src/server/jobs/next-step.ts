@@ -7,7 +7,11 @@ export interface Snapshot {
   song: { confirmed: boolean; candidates: number; searched: boolean };
   source: boolean; sourceUrl: boolean; rights: boolean;
   analyzed: boolean; detailWanted: boolean; prompt: boolean;
-  cover: { status: string; approved: boolean; qc: 'pass' | 'warn' | 'fail' | null } | null;
+  cover: { status: string; approved: boolean; qc: 'pass' | 'warn' | 'fail' | null; error?: string | null } | null;
+  /** A Claude chat has taken this song and is making its cover. */
+  making: boolean;
+  /** Why the last attempt to get a cover ended without one. */
+  problem: string | null;
   wantsVideo: boolean; lyrics: boolean; lyricsReviewed: boolean; synced: boolean; syncCurrent: boolean;
   render: 'none' | 'active' | 'done' | 'failed';
   liveJob: string | null; failedJob: { type: string; error: string } | null;
@@ -29,10 +33,10 @@ export function nextStep(s: Snapshot): Step {
   if (!s.analyzed) return { status: 'analyzing', enqueue: 'analyze' };
   if (s.detailWanted && s.api) return { status: 'analyzing', enqueue: 'detail' };
   if (!s.prompt) return { status: 'analyzing', enqueue: 'arrange' };
-  if (!s.cover && !s.api) return { status: 'awaiting_cover', note: 'Ready for Claude. Ask Claude to make this cover, or add a finished instrumental yourself.' };
+  if (!s.api && (!s.cover || s.cover.status === 'failed')) return s.making ? { status: 'generating', note: 'Claude is making this cover with ACE Music.' } : { status: 'awaiting_cover', note: s.problem ?? 'Ready for Claude. Ask Claude to make this cover, or add a finished instrumental yourself.' };
   if (!s.cover) return s.auto ? { status: 'generating', enqueue: 'cover' } : { status: 'awaiting_arrangement', note: 'Read the arrangement, change what you like, then generate.' };
   if (s.cover.status === 'queued') return { status: 'generating', enqueue: 'cover' };
-  if (s.cover.status === 'failed') return { status: 'failed', note: 'The last cover could not be generated.' };
+  if (s.cover.status === 'failed') return { status: 'failed', note: s.cover.error ?? 'The last cover could not be generated.' };
   if (!s.cover.approved) {
     if (s.auto && s.cover.qc !== 'fail') return { status: 'generating', approve: true };
     return { status: 'awaiting_review', note: s.cover.qc === 'fail' ? 'Quality checks found a problem. Listen before you decide.' : 'Listen to the whole track, then approve it or try again.' };
