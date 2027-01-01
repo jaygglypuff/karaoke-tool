@@ -10,7 +10,7 @@
  PostgreSQL ── all state: accounts, projects, versions, jobs, ACE tasks, usage, audit
     │  LISTEN/NOTIFY → live updates    │  SKIP LOCKED → job queue
  Worker process(es) ── analysis, ACE polling, QC, sync, rendering, cloud, publishing
-    │
+    │                 └─ one child process per song that is taken apart or timed (ONNX Runtime)
  Object storage (local disk or S3-compatible)      FFmpeg + canvas renderer
 ```
 
@@ -29,8 +29,9 @@ longer one. Files of a deleted song are removed by a `clean` job, which is saved
 
 ## Production workflow
 
-identify → confirm version → source + rights → analyze → arrangement prompt → ACE cover
-→ retrieve + QC → human approval → lyrics → sync → render → cloud copy → publish (always reviewed)
+identify → confirm version → source + rights → analyze → arrangement prompt → sung ACE cover
+→ retrieve → take the singer out + QC → human approval → read the words → time them on the singer
+→ render → cloud copy → publish (always reviewed)
 
 It stops for a person when the version is ambiguous, rights are unconfirmed, there is no source,
 lyrics are missing, QC fails, or something is about to be published. Single projects also stop before
@@ -44,7 +45,7 @@ Source of truth: `https://acemusic.ai/api-docs/openapi.json`. Client: `src/serve
 | Fact | Consequence here |
 |---|---|
 | Covers: `POST /v1/tasks`, `capability: song_cover`, header `AceMusic-Beta: cover-2026-12-24` | Header only on cover submissions. It is beta: version is overridable with `ACE_COVER_BETA` |
-| Missing/blank `lyrics` = instrumental. `song_cover` has **no** `instrumental` flag | `lyrics` is never sent |
+| Missing/blank `lyrics` = instrumental. `song_cover` has **no** `instrumental` flag | On this paid way `lyrics` is never sent, so it still orders an instrumental. The sung way goes through Claude |
 | `reference_mode: score` keeps melody and chords, changes arrangement; `audio` stays closer | `score` is our default; user can switch |
 | `caption` ≤ 2000 chars. **No negative-prompt field** | Exclusions are written into the caption, and the UI says so |
 | Source: MP3/WAV/FLAC/M4A/OGG, ≤ 64 MB, ≤ 480 s. Output 30–360 s | Validated before upload; large WAVs are losslessly packed to FLAC |
@@ -56,9 +57,28 @@ Source of truth: `https://acemusic.ai/api-docs/openapi.json`. Client: `src/serve
 | **No balance endpoint** | We show our own ledger and link to the ACE console; we never show a made-up balance |
 | `with_timestamps` needs sung lyrics | Instrumentals come back without timing, so sync is done here |
 
+## From the sung cover to the instrumental
+
+Two songs made from the same text never play in step: ACE Music's own instrumental of a cover has another length and other notes.
+So the studio asks for the cover **with** its singer and takes the singer out. Everything else follows from that one take.
+
+- `services/words.ts` reads the words from the MP3's own tag (`src/shared/id3.ts`), where ACE Music writes them with the names of the parts.
+  They fill the lyrics as a draft that a person has to read (`lyrics.reviewed`).
+- `services/voice-process.ts` is a child process, because the models need up to 3 GB, which are given back when it ends.
+  `src/shared/split.ts` cuts the song into overlapping pieces, asks the model for the voice, and subtracts it. The music is exactly as
+  long as the song. If hardly any letters are heard in the song, nobody sings, and the file is kept as the instrumental it is.
+- A split from elsewhere (`services/intake.ts`, several files or a ZIP) has to be from the same take. `src/shared/take.ts` compares whole songs,
+  finds the offset to a fraction of a millisecond, and refuses another take, even one of the same song at the same tempo.
+- `services/models.ts` names the exact files of both models. The image brings them along; otherwise they are fetched at first use.
+  A file with another checksum is never used.
+
 ## Lyric synchronization
 
-The instrumental has no voice to align to. The engine (`src/shared/sync.ts`) therefore works in two steps:
+With a singer, `src/shared/align.ts` times the words on the separated voice: a recognizer says which letter is heard in each fiftieth of a
+second, and the best path through the written words gives every word its place. Lines that this version does not sing are left out and
+named. Parts without singing become markers (`cue`), called as in the lyrics or by where they stand.
+
+An instrumental that came without a singer has no voice to align to. For those, the engine (`src/shared/sync.ts`) works in two steps:
 
 1. Time the lyrics on the **source**: from LRC timestamps if supplied, else from the vocal-melody
    MIDI of ACE `score_transcribe` if the detailed analysis was bought, else from estimated vocal activity.
@@ -81,7 +101,7 @@ number, and a stale save from a second device is refused with 409 instead of ove
 |---|---|---|---|
 | ACE Music API | Covers | `ACE_API_KEY`, or per user in Settings | No covers; the app says so |
 | Claude API | Written arrangements, in-app assistant | `ANTHROPIC_API_KEY` | Rule-based arranger; assistant off |
-| iTunes Search, MusicBrainz, oEmbed | Discovery | nothing | n/a |
+| iTunes Search, MusicBrainz, oEmbed | Discovery, and the details of a song | nothing | n/a |
 | Spotify Web API | Artist and duration for Spotify links | `SPOTIFY_CLIENT_ID/SECRET` | Title only, then iTunes match |
 | Google (Drive, YouTube, sign-in) | Storage, publishing, login | `GOOGLE_CLIENT_ID/SECRET` | Hidden or shown as not configured |
 | Dropbox / Microsoft / Meta | Storage, publishing | `DROPBOX_*`, `MICROSOFT_*`, `META_*` | same |
@@ -91,8 +111,9 @@ number, and a stale save from a second device is refused with 409 instead of ove
 
 - **Song Cover is beta.** A retired version returns `beta_ended`; the app reports it and the header is configurable.
 - **Cover concurrency is 2.** 100 songs are limited by ACE, not by this app.
-- **Automatic sync is an estimate** when no timestamps are supplied. Expect to touch it up.
-- **"Is it really instrumental?"** cannot be proven by local signal checks. We never send lyrics, offer a paid ACE check, and ask a person to listen.
+- **Automatic sync is an estimate** when a version came without its singer and no timestamps are supplied. Expect to touch it up.
+- **How clean the instrumental sounds** cannot be proven by a program. The studio counts words that can still be heard, takes a split from elsewhere, and asks a person to listen.
+- **The cover is another performance.** ACE Music follows the score of the recording, so length and melody stay close, but it promises neither the same length nor the same voice.
 - **YouTube** keeps uploads from unaudited API projects private. **Meta** needs app review for page publishing.
 - **Rights.** A new arrangement does not clear the composition. Rights are recorded per project and again at publishing.
 
@@ -108,7 +129,7 @@ have to be sent back unchanged.
 `/mcp` is a stateless MCP server (official library, both the 2025 and 2026-07-28 protocols) with OAuth 2.1 sign-in in
 `routes/apps.ts`. Its tools call the ordinary routes as the signed-in user, like the assistant's do. Without an ACE API key
 the pipeline stops at `awaiting_cover` instead of ordering. A delivery becomes a `covers` row with `origin='import'` and runs
-through the same `cover` job, so quality checks, naming, retries and approval are shared. ACE Music's connector is used by Claude
+through the same `cover` job, then through `split`, so quality checks, naming, retries and approval are shared. ACE Music's connector is used by Claude
 directly; the studio never talks to it. Recordings are handed over as signed links that expire after two hours.
 
 How chats and workers share the work:

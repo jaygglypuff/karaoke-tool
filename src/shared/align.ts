@@ -125,13 +125,15 @@ function settle(h: Heard, quiet: Uint8Array, split: string[][], words: { line: n
 export function timeOnVoice(h: Heard, lyrics: string, duration: number): { lines: Line[]; unsung: string[]; method: string; confidence: number } {
   const { lines: text, cues } = readLyrics(lyrics), t = timeWords(h, text.map((l) => l.text)), quiet = quietFrames(h.level), sec = (f: number) => f / h.fps, known = text.length - t.unknown.length;
   const passages: { start: number; end: number; amount: number }[] = []; for (let f = 0; f < h.frames; f++) { if (quiet[f]) continue; const l = passages.at(-1), s = sec(f), e = sec(f + 1); if (l && s - l.end < 0.35) l.end = e; else passages.push({ start: s, end: e, amount: 0 }); } for (const p of passages) p.amount = p.end - p.start;
-  const clear = known > 0 && t.lines.filter(Boolean).length >= known * 0.4, found: (TimedLine | null)[] = clear ? t.lines : text.map(() => null), left = new Set(clear ? t.unsung : []);
+  const share = (from: number, to: number) => { const a = Math.round(from * h.fps), b = Math.min(h.frames, Math.round(to * h.fps)); let n = 0; for (let f = a; f < b; f++) n += quiet[f] ? 0 : 1; return n / Math.max(1, b - a); };
+  // Either most lines were found, or the few that were found are what is sung: then the cover leaves out the rest. In anything else the words are not the ones of this cover.
+  const sung = passages.reduce((n, p) => n + p.amount, 0), told = t.lines.reduce((n, l) => n + (l && l.confidence > 0.5 ? share(l.start, l.end) * (l.end - l.start) : 0), 0);
+  const clear = known > 0 && (t.lines.filter(Boolean).length >= known * 0.4 || told > sung * 0.5), found: (TimedLine | null)[] = clear ? t.lines : text.map(() => null), left = new Set(clear ? t.unsung : []);
   for (let i = 0; i < text.length; i++) { // lines without a time share the singing between those that have one
     if (found[i] || left.has(i)) continue; let j = i; while (j < text.length && !found[j]) j++; const group = Array.from({ length: j - i }, (_, k) => i + k).filter((k) => !left.has(k)), a = found.slice(0, i).findLast(Boolean)?.end ?? 0, b = found[j]?.start ?? duration;
     const here = passages.map((p) => ({ start: Math.max(a, p.start), end: Math.min(b, p.end) })).filter((p) => p.end - p.start > 0.3).map((p) => ({ ...p, amount: p.end - p.start })), spans = placeOnPhrases(group.map((k) => lineWeight(text[k].text)), here.length ? here : [{ start: a, end: Math.max(b, a + group.length), amount: 1 }]);
     group.forEach((k, n) => { const [s, e] = spans[n]; found[k] = { start: round(s), end: round(Math.max(e, s + 0.3)), words: spreadWords(text[k].text, s, Math.max(e, s + 0.3)), confidence: 0.2 }; }); i = j;
   }
   const at: number[] = [], lines: Line[] = []; text.forEach((l, i) => { at.push(lines.length); const f = found[i]; if (f) lines.push({ id: newId(), text: l.text, section: l.section, ...f, origin: clear ? 'voice' : 'estimated' }); }); at.push(lines.length);
-  const share = (from: number, to: number) => { const a = Math.round(from * h.fps), b = Math.min(h.frames, Math.round(to * h.fps)); let n = 0; for (let f = a; f < b; f++) n += quiet[f] ? 0 : 1; return n / Math.max(1, b - a); };
   return { lines: placeCues(lines, cues.map((c) => ({ ...c, at: at[c.at] })), duration, (a, b) => share(a, b) > 0.35), unsung: [...left].map((i) => text[i].text), confidence: lines.length ? round(lines.reduce((s, l) => s + l.confidence, 0) / lines.length) : 0, method: clear ? 'Timed on the singer of this version' : 'The words could not be made out, so the lines are spread over the singing' };
 }

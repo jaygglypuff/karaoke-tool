@@ -14,13 +14,13 @@ const file = async (asset: string) => Buffer.from(await (await c.raw('GET', `/ap
 
 test('one song: search, rights, analysis, arrangement, generation, checks, MP3', async () => {
   const found = await c.get('/api/discover?title=River%20Song&artist=Test%20Artist'); expect(found.candidates[0]).toMatchObject({ title: 'River Song', artist: 'Test Artist', version: 'studio' });
-  const k = found.candidates[0]; ({ id } = await c.post('/api/projects', { song: { title: k.title, artist: k.artist, durationSec: k.durationSec }, confirmed: true }));
+  const k = found.candidates[0]; ({ id } = await c.post('/api/projects', { song: { title: k.title, artist: k.artist, durationSec: k.durationSec, genre: k.genre }, confirmed: true })); // as the page sends what was picked
   await c.reach(id, 'awaiting_source'); await c.upload(`/api/projects/${id}/source`, wav, 'my song.wav'); let p = await c.project(id); expect(p.status).toBe('awaiting_source'); expect(p.status_note).toMatch(/rights/i); // an upload alone is not enough
   await c.post(`/api/projects/${id}/rights`, RIGHTS); p = await c.reach(id, 'awaiting_arrangement');
   const r = p.analyses[p.source.id].report; expect(r.tempo).toBe(120); expect(r.key).toBe('C major'); expect(r.sections.map((x: any) => x.label)).toContain('chorus');
-  expect(p.prompts[0].caption).toMatch(/^Cinematic orchestral at 120 BPM/); expect(s.ace.posts).toHaveLength(0); // nothing is bought before the user says so
+  expect(p.prompts[0].caption).toMatch(/^Modern acoustic pop at 120 BPM in C major/); expect(s.ace.posts).toHaveLength(0); // nothing is bought before the user says so
   await c.post(`/api/projects/${id}/generate`); p = await c.reach(id, 'awaiting_review');
-  const sent = s.ace.posts[0]; expect(sent.beta).toBe('cover-2026-12-24'); expect(sent.body).toMatchObject({ capability: 'song_cover', params: { reference_mode: 'score', formats: ['mp3', 'flac'] } }); expect(sent.body.params.lyrics).toBeUndefined(); expect(sent.body.params.caption).toMatch(/^Instrumental\. Cinematic .* No vocals, /s);
+  const sent = s.ace.posts[0]; expect(sent.beta).toBe('cover-2026-12-24'); expect(sent.body).toMatchObject({ capability: 'song_cover', params: { reference_mode: 'score', formats: ['mp3', 'flac'] } }); expect(sent.body.params.lyrics).toBeUndefined(); expect(sent.body.params.caption).toMatch(/^Instrumental\. Modern acoustic pop .* No vocals, /s);
   const v = p.covers[0]; expect(v.qc.checks.find((x: any) => x.id === 'integrity').status).toBe('pass'); expect(v.qc.checks.find((x: any) => x.id === 'instrumental').status).toBe('unknown');
   const dl = await c.raw('GET', `/api/assets/${v.mp3_asset_id}/file?download`); expect(dl.headers.get('content-disposition')).toContain('Test Artist - River Song - Instrumental Cover.mp3'); expect(probe(Buffer.from(await dl.arrayBuffer()), 'x.mp3').streams[0].codec_name).toBe('mp3');
   const part = await c.raw('GET', `/api/assets/${v.mp3_asset_id}/file`, undefined, { range: 'bytes=10-19' }); expect(part.status).toBe(206); expect((await part.arrayBuffer()).byteLength).toBe(10);

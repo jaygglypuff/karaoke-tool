@@ -77,6 +77,13 @@ describe('from the singer to the timing of a whole song', () => {
     const h = sing(50, [...phrase(12, 'silver rivers running'), ...phrase(15, 'golden mornings calling'), ...phrase(34, 'hollow lanterns burning')]), r = timeOnVoice(h, '[Verse 1]\nSilver rivers running\nGolden mornings calling\n[Interlude]\n[Verse 2]\nWhy fly by my high sky\nHollow lanterns burning', 50);
     expect(names(r.lines)).toEqual(['[Intro]', 'Silver rivers running', 'Golden mornings calling', '[Interlude]', 'Hollow lanterns burning']); expect(r.unsung).toEqual(['Why fly by my high sky']); expect(r.lines[1]).toMatchObject({ section: 'Verse 1', origin: 'voice' }); expect(r.lines[4].section).toBe('Verse 2'); expect(r.confidence).toBeGreaterThan(0.8); expect(r.lines[3].start).toBeCloseTo(16.44, 1); expect(new Set(r.lines.map((l) => l.id)).size).toBe(5);
   });
+  test('a cover that sings only the beginning of the words gets those lines, and the rest is named', () => {
+    const rest = ['Hollow lanterns burning', 'Why fly by my high sky', 'Distant thunder answers', 'Seven sparrows wander', 'Copper kettles whistle', 'Velvet curtains falling'], h = sing(24, [...phrase(4, 'silver rivers running'), ...phrase(8, 'golden mornings calling')]), r = timeOnVoice(h, ['Silver rivers running', 'Golden mornings calling', ...rest].join('\n'), 24), s = r.lines.filter((l) => !l.cue);
+    expect(s.map((l) => l.text)).toEqual(['Silver rivers running', 'Golden mornings calling']); expect(s[0].start).toBeCloseTo(4, 1); expect(s[1].start).toBeCloseTo(8, 1); expect(r.unsung).toEqual(rest); expect(r.confidence).toBeGreaterThan(0.8);
+  });
+  test('but when most of what is sung fits no line, the words are not the ones of this cover', () => {
+    const h = sing(40, phrase(4, 'silver rivers running'), { noise: [[8, 12], [14, 18], [20, 24], [26, 30]] }), r = timeOnVoice(h, 'Silver rivers running\nHollow lanterns burning\nDistant thunder answers\nSeven sparrows wander', 40); expect(r.lines.filter((l) => !l.cue)).toHaveLength(4); expect(r.unsung).toEqual([]); expect(r.confidence).toBeLessThan(0.5);
+  });
   test('letters nobody here knows are placed on the singing, between the lines that are known, and marked', () => {
     const h = sing(30, [...phrase(3, 'silver rivers running'), ...phrase(20, 'golden mornings calling')], { noise: [[9, 11], [13, 15]] }), r = timeOnVoice(h, 'Silver rivers running\n你好吗\n我很好\nGolden mornings calling', 30).lines.filter((l) => !l.cue); expect(r).toHaveLength(4); expect(r[1].start).toBeCloseTo(9, 0); expect(r[2].start).toBeCloseTo(13, 0); expect(r[1].confidence).toBeLessThan(0.5); expect(r[1].words.length).toBe(3);
   });

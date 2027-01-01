@@ -1,6 +1,8 @@
 # Karaoke Cover Studio
 
-Makes instrumental karaoke covers with ACE Music and turns them into synchronized lyric videos. One song at a time, or a spreadsheet of hundreds.
+Makes covers of your own recordings with ACE Music and turns them into karaoke videos. One song at a time, or a spreadsheet of hundreds.
+
+ACE Music first sings the cover. The studio then takes the singer out, times every word on that singer, and puts the words over the music that is left. Both come from the same take, so they always fit.
 
 There are two ways to make the covers:
 
@@ -38,6 +40,8 @@ This uses one service, a PostgreSQL database and a storage bucket. Your computer
 5. Deploy, open the domain and **create your account straight away**. The first account owns the studio, and then registration closes.
 6. In the studio, open **Settings** and follow the steps under **Claude**.
 
+Taking the singer out of one version needs up to 3 GB of memory and about 20 minutes of one processor core, spread over several. At Railway's prices of January 2027 that is a cent or two. Give the service 8 GB or more as its memory limit. `VOICE_THREADS` sets how many cores it may use at once (4 if nothing is set).
+
 Keep a copy of `APP_SECRET`. `PAID_APIS=off` is a lock: API keys are ignored, so the studio cannot run up an ACE Music or Claude API bill. Railway itself bills usage above what your plan includes, mostly memory and, while videos render, CPU. Set a usage limit in your Railway workspace if you want a hard stop. `scripts/backup.sh` is for Docker installs; on Railway, use its database backups and download finished songs from the studio.
 
 ## Make covers with Claude
@@ -46,9 +50,21 @@ Settings shows the addresses to copy. In Claude, add two custom connectors, **AC
 
 1. In the studio, add songs with their recordings and confirm your rights. They stop at **Ready for Claude**.
 2. In a Claude chat with both connectors on, ask: *Make the covers that are waiting in my Karaoke Cover Studio.*
-3. Back in the studio, listen, approve, add lyrics and render.
+3. Claude gives ACE Music your recording, has it sung as a cover with the same melody, words and order of parts, and hands both versions in. That costs 4 credits a song.
+4. Back in the studio, listen with the singer and without, approve, read through the words, and render.
 
-Claude gets a link to your recording that works for two hours. It cannot confirm rights, approve covers or publish. You can also make a cover on acemusic.ai yourself and add the file on the song's page.
+Claude gets a link to your recording that works for two hours. It cannot confirm rights, approve covers or publish. You can also make a cover on acemusic.ai yourself and add the file on the song's page. An MP3 from ACE Music brings the words along.
+
+### If you still hear the singer
+
+The studio takes the singer out with a free model on your own server. For a cleaner result, have the song split elsewhere and add the files under **Still hear the singer?** on the Cover tab. They take the place of the instrumental, and your words, timing and design stay.
+
+- **ACE Music** splits its own songs: in your Library, open the song's menu, choose **Get stems**, then **Vocal and Instrumental** (5 credits), and download all as a ZIP.
+- **[Stem Fission](https://huggingface.co/spaces/mrfakename/stem-fission)** is free: upload the version with the singer and pick "Vocals and instrumental".
+
+### Titles, details and markers
+
+The pencil next to the song's title changes the title, the singer and all other details, and file names follow. **Look it up** fills in what is missing from Apple Music and MusicBrainz. The title screen and the closing card have a tab of their own in the video design. Under **Lyrics and timing** you can add, rename and remove markers such as *Intro*, *Interlude* or *Guitar solo*, which the video shows while nobody sings.
 
 You can run several chats at once. Each one takes its own songs, so none is made or paid for twice. If you close a chat half-way, its song is free again after 30 minutes, or at once with **Claude has stopped** on the song's page.
 
@@ -75,7 +91,7 @@ An artifact is private until its owner shares it, and everyone who opens it has 
 
 ## Install with Docker
 
-You need Docker with Compose. Plan for at least 2 CPU cores and 4 GB of memory. Rendering uses every core you give it.
+You need Docker with Compose. Plan for at least 4 CPU cores and 6 GB of memory. Rendering and taking out the singer use every core you give them. The image is about 2.5 GB, a third of it the two models.
 
 ```sh
 cp .env.example .env
@@ -159,4 +175,6 @@ The tests start the real API and worker on throwaway databases. They replace the
 
 ## Rights
 
-The app records how you hold the rights to each recording, and asks again before publishing. A new arrangement does not clear the composition: publishing a cover usually needs a licence, and a lyric video usually needs a synchronization licence as well. It does not download from streaming services or look up lyrics.
+The app records how you hold the rights to each recording, and asks again before publishing. A new arrangement does not clear the composition: publishing a cover usually needs a licence, and a lyric video usually needs a synchronization licence as well. It does not download from streaming services or copy lyrics from websites. The words are those that ACE Music hears in your own recording, or those you give it.
+
+The models that come with the server are free to use under the Apache 2.0 licence: [Mel-Band RoFormer "Duality"](https://huggingface.co/musetric/aname-mel-band-roformer-duality-onnx) takes the singer out, and [omniASR CTC 300M](https://huggingface.co/SajayR/omniasr-ctc-300m-forced-aligner) times the words.

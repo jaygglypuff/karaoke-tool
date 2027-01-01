@@ -1,16 +1,26 @@
 # One image for both processes: the API (default command) and the worker.
+
+# The free models that take the singer out and time the words, 830 MB. They have a stage of their own, because they hardly ever change.
+FROM node:22-bookworm-slim AS models
+WORKDIR /app
+COPY src/server/env.ts src/server/fetch-models.ts src/server/
+COPY src/server/services/models.ts src/server/services/
+RUN echo '{"type":"module"}' > package.json && node src/server/fetch-models.ts /models
+
 FROM node:22-bookworm-slim AS build
 WORKDIR /app
-COPY package.json package-lock.json ./
+COPY package.json package-lock.json .npmrc ./
 RUN npm ci
 COPY . .
-RUN npm run build && npm prune --omit=dev
+# The program that runs the models comes with files for every system. Only those for Linux are needed.
+RUN npm run build && npm prune --omit=dev && find node_modules/onnxruntime-node/bin/napi-v6 -mindepth 1 -maxdepth 1 ! -name linux -exec rm -rf {} +
 
 FROM node:22-bookworm-slim
 # ffmpeg does the audio and video work. The Noto fonts cover lyrics outside the Latin alphabet.
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg fonts-noto-core fonts-noto-cjk tini && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-ENV NODE_ENV=production DATA_DIR=/data
+ENV NODE_ENV=production DATA_DIR=/data MODELS_DIR=/models
+COPY --from=models /models /models
 COPY --from=build /app/package.json /app/tsconfig.json ./
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist

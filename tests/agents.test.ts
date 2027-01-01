@@ -22,7 +22,7 @@ const status = (r: any) => r.versions.map((v: any) => (['splitting', 'ready'].in
 test.concurrent('two chats never make the same cover', async () => {
   const id = await waiting('Taken once'), a = await chat(s.url, access), b = await chat(s.url, access), both = await Promise.all([a('start_cover', { id }), b('start_cover', { id })]);
   expect(both.filter((x) => x.started)).toHaveLength(1); const won = both.find((x) => x.started), lost = both.find((x) => !x.started);
-  expect((await fetch(won.recording.url)).status).toBe(200); expect(won.style).toMatch(/^Cinematic orchestral at 120 BPM/); expect(won.make).toMatch(/COVER/); expect(lost.recording).toBeUndefined(); expect(lost.why).toMatch(/another Claude chat/i);
+  expect((await fetch(won.recording.url)).status).toBe(200); expect(won.style).toMatch(/^\w.* at 120 BPM in C major, /); expect(won.make).toMatch(/COVER/); expect(lost.recording).toBeUndefined(); expect(lost.why).toMatch(/another Claude chat/i);
   expect((await b('list_songs')).songs.map((x: any) => x.id)).not.toContain(id); const p = await c.reach(id, 'generating'); expect(p.status_note).toMatch(/Claude is making/); // the page says what is going on
   expect((await b('get_song', { id })).recording).toBeUndefined(); // reading about a song does not hand out what is needed to make it
   expect((await a('start_cover', { id, again: true })).started).toBe(true); // the chat that took it can carry on after an interruption
