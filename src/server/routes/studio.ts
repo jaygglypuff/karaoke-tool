@@ -11,7 +11,7 @@ import { openRecordings, parseVideoTitle, resolveUrl, search, similar, STREAMING
 import { fromFile, fromLines, type BulkRow } from '../services/bulk.ts';
 import { aceAccount, checkKey, recentTasks } from '../services/ace.ts';
 import { checkS3, openDrive } from '../services/cloud.ts';
-import { configured, FAMILY, PROVIDER_NAME } from '../services/connect.ts';
+import { configured, PROVIDER_NAME } from '../services/connect.ts';
 import { draftMetadata, Metadata, metadataProblems } from '../services/publish.ts';
 import { STYLES } from '../services/arrange.ts';
 import { attachSource } from '../jobs/handlers.ts';
@@ -52,7 +52,6 @@ export function studioRoutes(app: FastifyInstance) {
   app.get('/api/usage', async (r) => {
     const u = r.user.id; return {
       byKind: await q(`SELECT kind, count(*)::int n, sum(quantity)::real quantity, sum(cost_usd)::real cost, sum(cost_usd) FILTER (WHERE created_at>=date_trunc('month',now()))::real month_cost FROM usage_events WHERE user_id=$1 GROUP BY kind ORDER BY cost DESC`, [u]),
-      byDay: await q(`SELECT to_char(d,'YYYY-MM-DD') AS day, coalesce(sum(e.cost_usd),0)::real cost, count(e.id) FILTER (WHERE e.kind='song_cover')::int covers FROM generate_series(date_trunc('day',now())-interval '29 days', date_trunc('day',now()), '1 day') d LEFT JOIN usage_events e ON e.user_id=$1 AND date_trunc('day',e.created_at)=d GROUP BY d ORDER BY d`, [u]),
       storage: (await q('SELECT kind, count(*)::int n, sum(bytes)::bigint bytes FROM assets WHERE user_id=$1 GROUP BY kind ORDER BY 3 DESC', [u])).map((x) => ({ ...x, bytes: Number(x.bytes) })), tasks: await recentTasks(u), activity: await q('SELECT action,target,detail,created_at FROM audit_log WHERE user_id=$1 ORDER BY id DESC LIMIT 40', [u]),
     };
   });
@@ -130,5 +129,4 @@ export function studioRoutes(app: FastifyInstance) {
     await update('publications', x.id, { status: 'queued', rights_confirmed_at: new Date(), error: null }); await audit(r.user.id, 'publish.confirmed', x.id, { platform: x.platform, metadata: x.metadata }); await enqueue({ type: 'publish', userId: r.user.id, projectId: x.project_id, payload: { publicationId: x.id }, dedupe: `publish:${x.id}` }); await emit(r.user.id, 'publications'); return { ok: true };
   });
   app.delete('/api/publications/:id', async (r) => { const x = await pubRow(r); if (['queued', 'uploading'].includes(x.status)) throw new UserError('This is being sent right now.'); await q('DELETE FROM publications WHERE id=$1', [x.id]); return { ok: true }; });
-  void FAMILY;
 }

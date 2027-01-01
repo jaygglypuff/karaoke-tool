@@ -58,5 +58,8 @@
     "concurrently": "^10.1.0",
     "vite": "^8.4.6",
     "vitest": "^5.1.2"
+  },
+  "overrides": {
+    "glob": "^15.0.21"
   }
 }

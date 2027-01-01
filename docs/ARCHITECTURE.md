@@ -93,6 +93,14 @@ number, and a stale save from a second device is refused with 409 instead of ove
 - **YouTube** keeps uploads from unaudited API projects private. **Meta** needs app review for page publishing.
 - **Rights.** A new arrangement does not clear the composition. Rights are recorded per project and again at publishing.
 
-## Plan
+## Assistant
 
-1 foundation → 2 discovery → 3 ACE → 4 lyrics → 5 video → 6 bulk → 7 storage and publishing → 8 QA.
+The assistant runs inside the API process on the Claude Messages API. Its tools call the app's own HTTP routes with
+the user's session, so it has exactly that user's permissions and every check applies. It has no tools for confirming rights,
+approving an instrumental or publishing. The conversation is stored byte for byte (`json`, not `jsonb`), because earlier turns
+have to be sent back unchanged.
+
+## Web app
+
+`src/web`. One shell renders either the desktop or the phone layout around the same mounted page, so turning a phone
+never loses a form. Live updates invalidate queries; nothing polls. Saves carry the version they started from.

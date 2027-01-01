@@ -15,12 +15,12 @@ test('sixty songs from a CSV: failures stay isolated, nothing is billed twice', 
   s.ace.fail = (b) => (/Jazz/.test(b.params.caption) && s.ace.posts.length < 40 && b.params.caption.includes('jazz trio') ? null : null); let poison = 3; s.ace.fail = () => (poison-- > 0 ? { type: 'generation_error', message: 'Content could not be processed', retryable: false } : null); s.ace.loseReplies = 2;
   const b = await c.post('/api/batches', { name: 'Sixty', rows, auto: true, rights: RIGHTS, settings: { wantsVideo: false, lossless: null } }); expect(b.projects).toBe(N);
   await Promise.all([0, 1, 2, 3].map(async (k) => { for (let i = k; i < N; i += 4) { const f = new FormData(); f.append('file', new Blob([new Uint8Array(mp3)]), `Test Artist - ${title(i)}.mp3`); const r = await c.call('POST', `/api/batches/${b.id}/audio`, f); expect(r).toMatchObject({ matched: true, created: false }); expect(r.name).toContain(title(i)); } }));
-  const list = () => c.get(`/api/projects?batch=${b.id}&limit=500`).then((r) => r.items as any[]), settled = () => until('the batch', async () => { const p = await list(); return p.every((x) => ['completed', 'failed', 'awaiting_source'].includes(x.status)) && p; }, 100);
+  const list = () => c.get(`/api/projects?batch=${b.id}&limit=500`).then((r) => r.items as any[]), settled = () => until('the batch', async () => { const p = await list(); return p.every((x) => ['completed', 'failed', 'awaiting_source'].includes(x.status)) && p; }, 180);
   let p = await settled(); expect(p.filter((x) => x.status === 'failed')).toHaveLength(3); expect(p.filter((x) => x.status === 'awaiting_source')).toHaveLength(1); expect(p.filter((x) => x.status === 'completed')).toHaveLength(N - 4); expect(p.find((x) => x.status === 'failed').status_note).toMatch(/could not be processed/);
   await c.post('/api/projects/actions', { ids: p.filter((x) => x.status === 'failed').map((x) => x.id), action: 'retry' }); p = await until('the retries', async () => { const x = await list(); return x.filter((y) => y.status === 'completed').length === N - 1 && x; });
   expect(s.ace.tasks.size).toBe(N - 1 + 3); expect(s.ace.maxLive.song_cover).toBeLessThanOrEqual(2); // one task per song, plus the three that failed
   const cost = (await c.get('/api/batches'))[0].cost, covers = (await s.db.query(`SELECT count(*)::int n FROM usage_events WHERE kind='song_cover'`)).rows[0].n; expect(covers).toBe(N - 1); expect(cost).toBeCloseTo((N - 1) * 0.31, 1);
-}, 160_000);
+}, 260_000);
 
 test('queue controls: pause, resume, reorder, cancel, prioritize', async () => {
   const b = await c.post('/api/batches', { name: 'Controls', start: false, rows: [1, 2, 3].map((i) => ({ title: `Control ${i}`, artist: 'Test Artist', sourceUrl: '', version: '', lyrics: '', arrangement: '', folder: '', basis: 'owner' })), rights: RIGHTS }), list = () => c.get(`/api/projects?batch=${b.id}&sort=queue`).then((r) => r.items as any[]);

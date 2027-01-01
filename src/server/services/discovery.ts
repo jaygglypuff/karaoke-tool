@@ -46,7 +46,7 @@ export function clearWinner(list: Candidate[], query: Query): Candidate | null {
 }
 
 async function itunes(query: Query): Promise<Omit<Candidate, 'score' | 'reasons'>[]> {
-  const j = await getJson(`https://itunes.apple.com/search?${new URLSearchParams({ term: [query.title, query.artist, query.version].filter(Boolean).join(' '), entity: 'song', limit: '25' })}`);
+  const j = await getJson(`https://itunes.apple.com/search?${new URLSearchParams({ term: [query.title, query.artist, /studio|original|album/i.test(query.version ?? '') ? '' : query.version].filter(Boolean).join(' '), entity: 'song', limit: '25' })}`);
   return j.results.map(fromItunes);
 }
 const fromItunes = (r: any) => ({

@@ -1,0 +1,34 @@
+# docker compose up -d --build      See README.md for the values .env needs.
+x-app: &app
+  build: .
+  image: karaoke-cover-studio
+  restart: unless-stopped
+  env_file: .env
+  volumes: [media:/data]
+  logging: { driver: json-file, options: { max-size: 20m, max-file: "5" } }
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment: { POSTGRES_USER: kcs, POSTGRES_DB: kcs, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}" }
+    volumes: [db:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U kcs"], interval: 5s, timeout: 3s, retries: 20 }
+
+  api:
+    <<: *app
+    environment: &env { DATABASE_URL: "postgres://kcs:${POSTGRES_PASSWORD}@db:5432/kcs", DATA_DIR: /data, PORT: "8080" }
+    # Only this machine can reach it. Put a reverse proxy with HTTPS in front (README.md).
+    ports: ["127.0.0.1:${HOST_PORT:-8080}:8080"]
+    depends_on: { db: { condition: service_healthy } }
+    healthcheck: { test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"], interval: 15s, timeout: 5s, retries: 5, start_period: 30s }
+
+  # More workers: docker compose up -d --scale worker=3
+  worker:
+    <<: *app
+    environment: *env
+    command: ["node", "--import", "tsx", "src/server/worker.ts"]
+    depends_on: { api: { condition: service_healthy } }
+    stop_grace_period: 30s
+
+volumes: { db: {}, media: {} }
