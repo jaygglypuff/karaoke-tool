@@ -1,13 +1,10 @@
-import { createWriteStream } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { Transform } from 'node:stream';
-import { pipeline as pipe } from 'node:stream/promises';
 import { env } from '../env.ts';
 import { insert, one, q, update, type Row } from '../db.ts';
-import { FatalError, fetchPublic, notify, safeName, usage } from '../util.ts';
-import { extOf, hashFile, saveAsset, toLocal, withTemp } from '../services/storage.ts';
-import { decode, identifyAudio, loudness, peaks, probe, qualityCheck } from '../services/media.ts';
+import { FatalError, notify, safeName, usage } from '../util.ts';
+import { extOf, fetchTo, hashFile, removeObject, saveAsset, toLocal, withTemp } from '../services/storage.ts';
+import { decode, ffmpeg, identifyAudio, loudness, peaks, probe, qualityCheck } from '../services/media.ts';
 import { analyze } from '../services/dsp.ts';
 import { clearWinner, resolveUrl, search, STREAMING, type Candidate, type Query } from '../services/discovery.ts';
 import { arrange } from '../services/arrange.ts';
@@ -64,9 +61,7 @@ export const handlers: Record<string, Handler> = {
     const p = await load(c), url = settings(p).sourceUrl!;
     if (STREAMING.test(new URL(url).hostname)) throw new FatalError('Streaming links identify a song but are not a downloadable source. Upload a recording you are allowed to use.');
     await withTemp(async (dir) => {
-      const r = await fetchPublic(url); if (!r.ok || !r.body) throw r.status >= 500 ? new Error(`The site answered ${r.status}`) : new FatalError(`The recording could not be downloaded (${r.status}).`);
-      const raw = join(dir, 'in'); let n = 0;
-      await pipe(r.body as any, new Transform({ transform(b, _e, cb) { n += b.length; cb(n > env.maxUploadBytes ? new FatalError('That file is too large.') : null, b); } }), createWriteStream(raw));
+      const raw = join(dir, 'in'); await fetchTo(url, raw);
       await attachSource(p, raw, safeName(decodeURIComponent(new URL(url).pathname.split('/').pop() || 'source')));
     });
   },
@@ -98,12 +93,12 @@ export const handlers: Record<string, Handler> = {
   },
 
   async cover(c) {
-    const p = await load(c), cv = (await one('SELECT * FROM covers WHERE id=$1', [c.job.payload.coverId]))!; if (cv.status === 'ready') return;
+    const p = await load(c), cv = (await one('SELECT * FROM covers WHERE id=$1', [c.job.payload.coverId]))!; if (cv.status === 'ready') return; if (cv.origin === 'import') return importCover(c, p, cv);
     const src = (await one('SELECT * FROM assets WHERE id=$1', [cv.source_asset_id]))!, lossless = settings(p).lossless === undefined ? 'flac' : settings(p).lossless;
     const want = Math.min(360, Math.max(30, Math.round(src.duration_sec)));
     // No `lyrics` field: that is how the API defines an instrumental.
     const r = await ace(c, p, 'cover', cv.id, src, 'song_cover', { caption: cv.caption, reference_mode: cv.reference_mode, duration_sec: want, formats: lossless ? ['mp3', lossless] : ['mp3'] });
-    await c.say(0.9, 'Saving the instrumental'); const song = r.songs[0], s = await songOf(p), base = safeName(`${s.artist ? `${s.artist} - ` : ''}${s.title} - Instrumental Cover`) + (cv.version_no > 1 ? ` v${cv.version_no}` : '');
+    await c.say(0.9, 'Saving the instrumental'); const song = r.songs[0], base = coverName(await songOf(p), cv);
     await withTemp(async (dir) => {
       const keep = async (url: string, name: string) => {
         const f = join(dir, name); await download(url, f); const i = await probe(f), ext = /mp3/.test(i.format) ? '.mp3' : /wav/.test(i.format) ? '.wav' : '.flac';
@@ -203,6 +198,22 @@ async function render(c: Ctx, preview: boolean) {
 }
 
 /** Validates, stores and links a recording. Earlier covers stay as they are. */
+const coverName = (s: Row, cv: Row) => safeName(`${s.artist ? `${s.artist} - ` : ''}${s.title} - Instrumental Cover`) + (cv.version_no > 1 ? ` v${cv.version_no}` : '');
+/** An instrumental that Claude or the user hands in. It goes through the same checks as one ordered through the API. */
+async function importCover(c: Ctx, p: Row, cv: Row) {
+  await c.say(0.1, 'Fetching the instrumental'); const src = (await one('SELECT duration_sec FROM assets WHERE id=$1', [cv.source_asset_id]))!, held = cv.import.assetId ? await one('SELECT * FROM assets WHERE id=$1', [cv.import.assetId]) : undefined;
+  await withTemp(async (dir) => {
+    const raw = held ? await toLocal(held, dir) : join(dir, 'in'); if (!held) { if (!cv.import.url) throw new FatalError('The file for this version is gone. Add it again.'); await fetchTo(cv.import.url, raw); }
+    const i = await identifyAudio(raw), base = coverName(await songOf(p), cv), mp3 = i.ext === '.mp3' ? raw : join(dir, 'out.mp3'); await c.say(0.5, 'Checking the instrumental');
+    if (mp3 !== raw) await ffmpeg(['-loglevel', 'error', '-i', raw, '-vn', '-map_metadata', '-1', '-c:a', 'libmp3lame', '-b:a', '320k', mp3]);
+    const save = (file: string, ext: string, mime: string) => saveAsset({ userId: p.user_id, projectId: p.id, kind: 'instrumental', file, filename: base + ext, mime, duration: i.duration, meta: { coverId: cv.id, version: cv.version_no } });
+    const qc = await qualityCheck(raw, src.duration_sec), ma = await save(mp3, '.mp3', 'audio/mpeg'), ha = ['.wav', '.flac'].includes(i.ext) ? await save(raw, i.ext, i.mime) : null;
+    await update('covers', cv.id, { status: 'ready', mp3_asset_id: ma.id, lossless_asset_id: ha?.id ?? null, duration_sec: i.duration, qc, error: null });
+    await usage(p.user_id, 'audio_seconds', i.duration, 0, p.id); await analyzeAsset(ma);
+  });
+  if (held) { await q('DELETE FROM assets WHERE id=$1', [held.id]); await removeObject(held.storage_key).catch(() => {}); }
+}
+
 export async function attachSource(p: Row, file: string, name: string): Promise<Row> {
   const info = await identifyAudio(file), a = await saveAsset({ userId: p.user_id, projectId: p.id, kind: 'source', file, filename: safeName(name).replace(/\.[a-z0-9]{1,5}$/i, '') + info.ext, mime: info.mime, duration: info.duration, meta: { codec: info.codec, sampleRate: info.sampleRate, channels: info.channels, bitRate: info.bitRate } });
   await q('UPDATE projects SET source_asset_id=$2, prompt_id=NULL, cover_id=NULL, updated_at=now() WHERE id=$1', [p.id, a.id]);

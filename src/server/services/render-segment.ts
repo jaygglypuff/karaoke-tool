@@ -20,7 +20,7 @@ process.once('message', async (j: SegmentJob) => {
       ? ['-stream_loop', '-1', '-ss', String((j.from / fps) % Math.max(0.1, j.backgroundDuration ?? 1)), '-i', j.background!, ...raw, '-filter_complex', `[0:v]fps=${fps},scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},setsar=1[b];[b][1:v]overlay=format=auto:shortest=1,format=yuv420p[v]`, '-map', '[v]']
       : [...raw, '-pix_fmt', 'yuv420p'];
     const tmp = `${j.out}.tmp.mp4`;
-    const ff = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...args, '-frames:v', String(j.to - j.from), '-an', '-c:v', 'libx264', '-preset', j.preset, '-crf', String(j.crf), '-g', String(fps * 2), '-video_track_timescale', '90000', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', tmp], { stdio: ['pipe', 'ignore', 'pipe'] });
+    const ff = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...args, '-frames:v', String(j.to - j.from), '-an', '-c:v', 'libx264', '-threads', '4', '-preset', j.preset, '-crf', String(j.crf), '-g', String(fps * 2), '-video_track_timescale', '90000', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', tmp], { stdio: ['pipe', 'ignore', 'pipe'] });
     let err = ''; ff.stderr.on('data', (d) => (err += d)); ff.stdin.on('error', () => {});
     const closed = once(ff, 'close');
     for (let f = j.from; f < j.to; f++) {

@@ -2,6 +2,8 @@ import type { Status } from '../../shared/types.ts';
 /** Everything the decision needs, and nothing else. */
 export interface Snapshot {
   paused: boolean; cancelled: boolean; auto: boolean;
+  /** Whether the studio itself can order covers from ACE Music's paid API. If not, they come from Claude or by hand. */
+  api: boolean;
   song: { confirmed: boolean; candidates: number; searched: boolean };
   source: boolean; sourceUrl: boolean; rights: boolean;
   analyzed: boolean; detailWanted: boolean; prompt: boolean;
@@ -25,8 +27,9 @@ export function nextStep(s: Snapshot): Step {
   if (!s.source) return s.sourceUrl && s.rights ? { status: 'researching', enqueue: 'fetch_source' } : { status: 'awaiting_source', note: s.rights ? 'Upload the recording you are allowed to use.' : 'Add a recording and confirm your rights to it.' };
   if (!s.rights) return { status: 'awaiting_source', note: 'Confirm your rights to this recording and composition.' };
   if (!s.analyzed) return { status: 'analyzing', enqueue: 'analyze' };
-  if (s.detailWanted) return { status: 'analyzing', enqueue: 'detail' };
+  if (s.detailWanted && s.api) return { status: 'analyzing', enqueue: 'detail' };
   if (!s.prompt) return { status: 'analyzing', enqueue: 'arrange' };
+  if (!s.cover && !s.api) return { status: 'awaiting_cover', note: 'Ready for Claude. Ask Claude to make this cover, or add a finished instrumental yourself.' };
   if (!s.cover) return s.auto ? { status: 'generating', enqueue: 'cover' } : { status: 'awaiting_arrangement', note: 'Read the arrangement, change what you like, then generate.' };
   if (s.cover.status === 'queued') return { status: 'generating', enqueue: 'cover' };
   if (s.cover.status === 'failed') return { status: 'failed', note: 'The last cover could not be generated.' };

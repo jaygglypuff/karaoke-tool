@@ -21,6 +21,7 @@ import { DesignSchema, RightsSchema, SettingsSchema } from '../../shared/schema.
 import { ACE_PRICES, RIGHTS_BASIS, type RightsBasis } from '../../shared/types.ts';
 import { createProject, mine } from './projects.ts';
 import { limit } from './auth.ts';
+import { MCP_URL } from './apps.ts';
 
 const Id = z.uuid(), STORAGE = ['google-drive', 'dropbox', 'onedrive', 's3'];
 const Row = z.object({ title: z.string().max(200), artist: z.string().max(200), sourceUrl: z.string().max(1000), version: z.string().max(100), lyrics: z.string().max(20_000), arrangement: z.string().max(300), folder: z.string().max(300), basis: z.enum(Object.keys(RIGHTS_BASIS) as [RightsBasis, ...RightsBasis[]]).nullable() });
@@ -29,12 +30,12 @@ export function studioRoutes(app: FastifyInstance) {
   // ---- what is set up. Never returns a secret. ----
   app.get('/api/status', async (r) => {
     const acc = await aceAccount(r.user.id), s = await one(`SELECT hint, updated_at FROM user_secrets WHERE user_id=$1 AND name='ace'`, [r.user.id]), w = await one(`SELECT count(*)::int n FROM workers WHERE seen_at>now()-interval '90 seconds'`);
-    return { ace: { ready: !!acc, own: !!acc?.own, hint: s?.hint ?? null }, claude: !!env.anthropicKey, spotify: !!env.spotify.id, email: !!env.smtpUrl, worker: !!w!.n, providers: Object.fromEntries(Object.keys(PROVIDER_NAME).map((p) => [p, { name: PROVIDER_NAME[p], ready: configured(p) }])), prices: ACE_PRICES, styles: STYLES.map((x) => x.name), rights: RIGHTS_BASIS, maxUploadBytes: env.maxUploadBytes, mediaStorage: env.s3.bucket ? 's3' : 'disk' };
+    return { paidApis: env.paidApis, mcpUrl: MCP_URL, claudeConnected: !!(await one(`SELECT 1 FROM app_grants g JOIN app_tokens t ON t.grant_id=g.id WHERE g.user_id=$1 AND t.kind='refresh' AND t.expires_at>now() LIMIT 1`, [r.user.id])), ace: { ready: !!acc, own: !!acc?.own, hint: s?.hint ?? null }, claude: !!env.anthropicKey, spotify: !!env.spotify.id, email: !!env.smtpUrl, worker: !!w!.n, providers: Object.fromEntries(Object.keys(PROVIDER_NAME).map((p) => [p, { name: PROVIDER_NAME[p], ready: configured(p) }])), prices: ACE_PRICES, styles: STYLES.map((x) => x.name), rights: RIGHTS_BASIS, maxUploadBytes: env.maxUploadBytes, mediaStorage: env.s3.bucket ? 's3' : 'disk' };
   });
   app.put('/api/secrets/ace', async (r) => {
-    limit(`ace:${r.user.id}`, 10, 600); const { key } = z.object({ key: z.string().trim().min(8, 'That key looks too short.').max(300) }).parse(r.body);
+    limit(`ace:${r.user.id}`, 10, 600); if (!env.paidApis) throw new UserError('Pay-per-use keys are switched off on this server (PAID_APIS=off).', 403); const { key } = z.object({ key: z.string().trim().min(8, 'That key looks too short.').max(300) }).parse(r.body);
     await checkKey(key).catch((e) => { throw new UserError(e.status === 401 ? 'ACE Music did not accept this key.' : `The key could not be checked: ${e.message}`); });
-    await q(`INSERT INTO user_secrets (user_id,name,ciphertext,hint) VALUES ($1,'ace',$2,$3) ON CONFLICT (user_id,name) DO UPDATE SET ciphertext=$2, hint=$3, updated_at=now()`, [r.user.id, seal(key), `…${key.slice(-4)}`]); await audit(r.user.id, 'ace_key.saved'); return { ok: true };
+    await q(`INSERT INTO user_secrets (user_id,name,ciphertext,hint) VALUES ($1,'ace',$2,$3) ON CONFLICT (user_id,name) DO UPDATE SET ciphertext=$2, hint=$3, updated_at=now()`, [r.user.id, seal(key), `…${key.slice(-4)}`]); await audit(r.user.id, 'ace_key.saved'); for (const p of await q(`SELECT id FROM projects WHERE user_id=$1 AND status='awaiting_cover'`, [r.user.id])) await advance(p.id); return { ok: true };
   });
   app.delete('/api/secrets/ace', async (r) => { await q(`DELETE FROM user_secrets WHERE user_id=$1 AND name='ace'`, [r.user.id]); await audit(r.user.id, 'ace_key.removed'); return { ok: true }; });
 

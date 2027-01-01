@@ -10,7 +10,8 @@ import { audit, emit, safeName, UserError } from '../util.ts';
 import { getAsset, openRead, removeObject, saveAsset, toLocal, withTemp } from '../services/storage.ts';
 import { probe } from '../services/media.ts';
 import { attachSource, projectFiles } from '../jobs/handlers.ts';
-import { advance, approveCover, designFor, newCover, newRender, retry } from '../jobs/pipeline.ts';
+import { importFile } from './mcp.ts';
+import { advance, approveCover, designFor, importCovers, newCover, newRender, retry } from '../jobs/pipeline.ts';
 import { enqueue } from '../jobs/queue.ts';
 import { aceAccount } from '../services/ace.ts';
 import { DesignSchema, LinesSchema, RightsSchema, SettingsSchema } from '../../shared/schema.ts';
@@ -133,9 +134,9 @@ export function projectRoutes(app: FastifyInstance) {
   });
   app.put('/api/projects/:id/prompts/:prompt', async (r) => { // saved as a new entry, so the text used by earlier versions stays on record
     const p = await mine(r), old = await one('SELECT * FROM prompts WHERE id=$1 AND project_id=$2', [Id.parse((r.params as any).prompt), p.id]); if (!old) throw new UserError('Arrangement not found.', 404);
-    const b = z.object({ name: z.string().trim().min(1).max(80), caption: z.string().trim().min(20, 'Describe the arrangement in a little more detail.').max(1900), exclusions: z.string().trim().max(400), referenceMode: z.enum(['score', 'audio']) }).parse(r.body), used = await one('SELECT 1 FROM covers WHERE prompt_id=$1', [old.id]);
+    const b = z.object({ name: z.string().trim().min(1).max(80), caption: z.string().trim().min(20, 'Describe the arrangement in a little more detail.').max(1900), exclusions: z.string().trim().max(400), referenceMode: z.enum(['score', 'audio']), author: z.enum(['you', 'claude']).default('you') }).parse(r.body), used = await one('SELECT 1 FROM covers WHERE prompt_id=$1', [old.id]);
     const v = { name: b.name, caption: b.caption, exclusions: b.exclusions, reference_mode: b.referenceMode }, same = old.caption === b.caption && old.exclusions === b.exclusions && old.reference_mode === b.referenceMode;
-    const row = used && !same ? await insert('prompts', { ...v, user_id: r.user.id, project_id: p.id, author: 'you', reasoning: `Edited from "${old.name}"` }) : await update('prompts', old.id, { ...v, ...(same ? {} : { author: 'you' }) }); await update('projects', p.id, { prompt_id: row!.id }); await emit(r.user.id, 'project', p.id); return row;
+    const row = used && !same ? await insert('prompts', { ...v, user_id: r.user.id, project_id: p.id, author: b.author, reasoning: `Edited from "${old.name}"` }) : await update('prompts', old.id, { ...v, ...(same ? {} : { author: b.author, ...(b.author === 'claude' ? { reasoning: 'Written in a Claude chat' } : {}) }) }); await update('projects', p.id, { prompt_id: row!.id }); await emit(r.user.id, 'project', p.id); return row;
   });
   app.post('/api/projects/:id/prompts/:prompt/select', async (r) => { const p = await mine(r), x = await one('SELECT id FROM prompts WHERE id=$1 AND user_id=$2', [Id.parse((r.params as any).prompt), r.user.id]); if (!x) throw new UserError('Arrangement not found.', 404); await update('projects', p.id, { prompt_id: x.id }); await emit(r.user.id, 'project', p.id); return { ok: true }; });
   app.post('/api/projects/:id/prompts/use-saved', async (r) => { const p = await mine(r), s = await one('SELECT * FROM prompts WHERE id=$1 AND user_id=$2', [Id.parse((r.body as any)?.promptId), r.user.id]); if (!s) throw new UserError('Saved prompt not found.', 404); const n = await insert('prompts', { user_id: r.user.id, project_id: p.id, name: s.name, caption: s.caption, exclusions: s.exclusions, reference_mode: s.reference_mode, author: 'you', reasoning: 'Reused from your saved prompts' }); await update('projects', p.id, { prompt_id: n.id }); await advance(p.id); return n; });
@@ -144,16 +145,24 @@ export function projectRoutes(app: FastifyInstance) {
 
   app.post('/api/projects/:id/generate', async (r) => {
     const p = await mine(r), b = z.object({ promptId: Id.optional() }).parse(r.body ?? {}), id = b.promptId ?? p.prompt_id;
-    if (!p.source_asset_id || !p.rights) throw new UserError('Add a recording and confirm your rights first.'); if (!(await aceAccount(r.user.id))) throw new UserError('Add an ACE Music API key in Settings first.', 409, 'not_configured');
+    if (!p.source_asset_id || !p.rights) throw new UserError('Add a recording and confirm your rights first.'); if (!(await aceAccount(r.user.id))) throw new UserError('This studio does not order covers itself. Ask Claude to make it, or add a finished instrumental.', 409, 'not_configured');
     if (!(await one('SELECT 1 FROM prompts WHERE id=$1 AND project_id=$2', [id, p.id]))) throw new UserError('Write an arrangement first.');
     const cv = await tx(async (c) => { await c.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`project:${p.id}`]); if (await one(`SELECT 1 FROM jobs WHERE project_id=$1 AND type='cover' AND status IN ('queued','running')`, [p.id], c)) throw new UserError('A version is already being generated.', 409, 'busy'); return newCover(p, id, c); });
     await advance(p.id, { clear: true }); return { coverId: cv.id };
   });
+  /** A finished instrumental made elsewhere: as links in JSON, or as an uploaded file. */
+  app.post('/api/projects/:id/covers/import', async (r) => {
+    const p = await mine(r); let out: { versions: number[] } = { versions: [] };
+    if (r.isMultipart()) await files(r, async (f) => { out = await importFile(p, f); });
+    else out = await importCovers(p, z.object({ urls: z.array(z.url({ protocol: /^https?$/ }).max(4000)).min(1).max(4) }).parse(r.body).urls.map((url) => ({ url })));
+    await audit(r.user.id, 'cover.imported', p.id, out); return out;
+  });
+  const needApi = async (r: FastifyRequest) => { if (!(await aceAccount(r.user.id))) throw new UserError('This needs a paid ACE Music API key, which this studio does not use.', 409, 'not_configured'); };
   const cover = async (r: FastifyRequest, p: Row) => { const c = await one('SELECT * FROM covers WHERE id=$1 AND project_id=$2', [Id.parse((r.params as any).cover), p.id]); if (!c) throw new UserError('Version not found.', 404); return c; };
   app.post('/api/projects/:id/covers/:cover/approve', async (r) => { const p = await mine(r), c = await cover(r, p); if (c.status !== 'ready') throw new UserError('That version is not finished.'); await approveCover(c.id, r.user.email); await update('projects', p.id, { cover_id: c.id }); await audit(r.user.id, 'cover.approved', c.id); await advance(p.id, { clear: true }); return { ok: true }; });
   app.post('/api/projects/:id/covers/:cover/select', async (r) => { const p = await mine(r), c = await cover(r, p); await update('projects', p.id, { cover_id: c.id }); await advance(p.id, { clear: true }); return { ok: true }; });
-  app.post('/api/projects/:id/covers/:cover/vocal-check', async (r) => { const p = await mine(r), c = await cover(r, p); await enqueue({ type: 'vocal_check', userId: r.user.id, projectId: p.id, payload: { coverId: c.id } }); await emit(r.user.id, 'project', p.id); return { ok: true }; });
-  app.post('/api/projects/:id/detailed', async (r) => { const p = await mine(r); await update('projects', p.id, { settings: { ...p.settings, detailed: true } }); await q('UPDATE syncs SET lyrics_version=0 WHERE project_id=$1 AND method NOT LIKE $2', [p.id, 'Edited%']); await advance(p.id); return { ok: true }; });
+  app.post('/api/projects/:id/covers/:cover/vocal-check', async (r) => { await needApi(r); const p = await mine(r), c = await cover(r, p); await enqueue({ type: 'vocal_check', userId: r.user.id, projectId: p.id, payload: { coverId: c.id } }); await emit(r.user.id, 'project', p.id); return { ok: true }; });
+  app.post('/api/projects/:id/detailed', async (r) => { await needApi(r); const p = await mine(r); await update('projects', p.id, { settings: { ...p.settings, detailed: true } }); await q('UPDATE syncs SET lyrics_version=0 WHERE project_id=$1 AND method NOT LIKE $2', [p.id, 'Edited%']); await advance(p.id); return { ok: true }; });
 
   app.put('/api/projects/:id/lyrics', async (r) => {
     const p = await mine(r), b = z.object({ body: z.string().trim().min(1, 'The lyrics are empty.').max(20_000), source: z.enum(['typed', 'file', 'licensed', 'public_domain', 'transcribed']).default('typed'), rightsConfirmed: z.literal(true, { error: 'Confirm that you may use these lyrics.' }), rightsNote: z.string().max(500).default(''), version: z.number().int().min(0) }).parse(r.body);
@@ -162,7 +171,7 @@ export function projectRoutes(app: FastifyInstance) {
     const bump = old && old.body === b.body ? 0 : 1, ok = await one(`INSERT INTO lyrics (project_id,body,source,rights_note,reviewed) VALUES ($1,$2,$3,$4,true) ON CONFLICT (project_id) DO UPDATE SET body=$2, source=$3, rights_note=$4, reviewed=true, version=lyrics.version+$6, updated_at=now() WHERE lyrics.version=$5 RETURNING version`, [p.id, b.body, b.source, b.rightsNote || null, b.version, bump]);
     if (!ok) throw new UserError('These lyrics were changed on another device. Reload to see the newer text.', 409, 'conflict'); await audit(r.user.id, 'lyrics.saved', p.id, { source: b.source }); await advance(p.id, { clear: true }); return { version: ok.version };
   });
-  app.post('/api/projects/:id/lyrics/transcribe', async (r) => { const p = await mine(r); if (!p.source_asset_id || !p.rights) throw new UserError('Add a recording and confirm your rights first.'); await enqueue({ type: 'describe', userId: r.user.id, projectId: p.id }); await emit(r.user.id, 'project', p.id); return { ok: true }; });
+  app.post('/api/projects/:id/lyrics/transcribe', async (r) => { await needApi(r); const p = await mine(r); if (!p.source_asset_id || !p.rights) throw new UserError('Add a recording and confirm your rights first.'); await enqueue({ type: 'describe', userId: r.user.id, projectId: p.id }); await emit(r.user.id, 'project', p.id); return { ok: true }; });
   app.post('/api/projects/:id/sync', async (r) => { const p = await mine(r); if (!p.cover_id || !(await one('SELECT 1 FROM lyrics WHERE project_id=$1', [p.id]))) throw new UserError('Approve an instrumental and add lyrics first.'); await enqueue({ type: 'sync', userId: r.user.id, projectId: p.id }); await advance(p.id, { clear: true }); return { ok: true }; });
   app.put('/api/projects/:id/sync', async (r) => {
     const p = await mine(r), b = z.object({ coverId: Id, version: z.number().int(), lines: LinesSchema }).parse(r.body), cv = await one('SELECT duration_sec FROM covers WHERE id=$1 AND project_id=$2', [b.coverId, p.id]); if (!cv) throw new UserError('Version not found.', 404);

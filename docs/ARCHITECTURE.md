@@ -100,6 +100,14 @@ the user's session, so it has exactly that user's permissions and every check ap
 approving an instrumental or publishing. The conversation is stored byte for byte (`json`, not `jsonb`), because earlier turns
 have to be sent back unchanged.
 
+## Covers from Claude
+
+`/mcp` is a stateless MCP server (official library, both the 2025 and 2026-07-28 protocols) with OAuth 2.1 sign-in in
+`routes/apps.ts`. Its tools call the ordinary routes as the signed-in user, like the assistant's do. Without an ACE API key
+the pipeline stops at `awaiting_cover` instead of ordering. A delivery becomes a `covers` row with `origin='import'` and runs
+through the same `cover` job, so quality checks, naming, retries and approval are shared. ACE Music's connector is used by Claude
+directly; the studio never talks to it. Recordings are handed over as signed links that expire after two hours.
+
 ## Web app
 
 `src/web`. One shell renders either the desktop or the phone layout around the same mounted page, so turning a phone

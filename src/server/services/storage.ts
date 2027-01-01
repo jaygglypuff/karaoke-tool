@@ -4,17 +4,17 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import type { Readable } from 'node:stream';
+import { Transform, type Readable } from 'node:stream';
 import { S3Client, GetObjectCommand, PutObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { randomUUID } from 'node:crypto';
 import { env } from '../env.ts';
 import { insert, one, type Row, type Tx } from '../db.ts';
-import { UserError } from '../util.ts';
+import { fetchPublic, FatalError, UserError } from '../util.ts';
 
 const s3 = env.s3.bucket
   ? new S3Client({ requestChecksumCalculation: 'WHEN_REQUIRED', responseChecksumValidation: 'WHEN_REQUIRED', // many S3-compatible stores lack the newer framing
    
-      region: env.s3.region, endpoint: env.s3.endpoint || undefined, forcePathStyle: !!env.s3.endpoint,
+      region: env.s3.region, endpoint: env.s3.endpoint || undefined, forcePathStyle: env.s3.pathStyle,
       credentials: env.s3.key ? { accessKeyId: env.s3.key, secretAccessKey: env.s3.secret } : undefined,
     })
   : null;
@@ -60,6 +60,13 @@ export const extOf = (name: string) => name.match(/\.[a-z0-9]{1,5}$/i)?.[0].toLo
 export async function withTemp<T>(fn: (dir: string) => Promise<T>): Promise<T> {
   const dir = await mkdtemp(join(tmpdir(), 'kcs-'));
   try { return await fn(dir); } finally { await rm(dir, { recursive: true, force: true }); }
+}
+export const sizeCap = () => { let n = 0; return new Transform({ transform(b, _e, cb) { n += b.length; cb(n > env.maxUploadBytes ? new UserError('That file is too large for this server.', 413) : null, b); } }); };
+/** Downloads an address that came from outside. */
+export async function fetchTo(url: string, file: string) {
+  const r = await fetchPublic(url); if (!r.ok || !r.body) throw r.status >= 500 || r.status === 429 ? new Error(`The site answered ${r.status}`) : new FatalError(`The file could not be downloaded (${r.status}). The link may have expired.`);
+  if (/^text\/html/i.test(r.headers.get('content-type') ?? '')) { await r.body.cancel(); throw new FatalError('That link opens a web page, not an audio file.'); }
+  await pipeline(r.body as any, sizeCap(), createWriteStream(file));
 }
 export async function hashFile(file: string) {
   const h = createHash('sha256');

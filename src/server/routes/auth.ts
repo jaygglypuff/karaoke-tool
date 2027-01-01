@@ -25,7 +25,12 @@ async function signIn(req: FastifyRequest, rep: FastifyReply, userId: string) {
   const t = token(); await insert('sessions', { token_hash: sha256(t), user_id: userId, user_agent: (req.headers['user-agent'] ?? '').slice(0, 200), expires_at: new Date(Date.now() + DAYS * 86400_000) });
   setCookie(rep, t, DAYS * 86400);
 }
+const signupsOpen = async () => env.signups === 'first' ? !(await one('SELECT 1 FROM users LIMIT 1')) : env.signups !== 'closed';
+// Lets a connected app's request reuse the ordinary routes inside this process. The secret never leaves memory.
+const inside = token();
+export const asUser = (userId: string) => ({ 'x-kcs-inside': `${inside}.${userId}` });
 export async function authenticate(req: FastifyRequest) {
+  const h = req.headers['x-kcs-inside']; if (typeof h === 'string' && h.startsWith(`${inside}.`)) { const u = await one('SELECT * FROM users WHERE id=$1', [h.slice(inside.length + 1)]); if (u) { req.user = u; req.session = ''; return; } }
   const t = cookie(req), s = t && (await one(`SELECT u.*, s.token_hash, s.last_seen_at FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>now()`, [sha256(t)]));
   if (!s) throw new UserError('Please sign in.', 401, 'signed_out');
   req.user = s; req.session = s.token_hash;
@@ -39,9 +44,9 @@ async function mail(to: string, subject: string, text: string) {
 }
 
 export function publicAuth(app: FastifyInstance) {
-  app.get('/api/auth/options', async () => ({ google: configured('login'), signups: env.signupsOpen }));
+  app.get('/api/auth/options', async () => ({ google: configured('login'), signups: await signupsOpen() }));
   app.post('/api/auth/register', async (req, rep) => {
-    limit(`reg:${req.ip}`, 10, 3600); if (!env.signupsOpen) throw new UserError('New accounts are closed on this server.', 403);
+    limit(`reg:${req.ip}`, 10, 3600); if (!(await signupsOpen())) throw new UserError('New accounts are closed on this server.', 403);
     const b = z.object({ email: Email, password: Password, name: z.string().trim().min(1, 'Enter your name.').max(80) }).parse(req.body);
     const u = await insert('users', { email: b.email, name: b.name, password_hash: await hashPassword(b.password) }).catch((e) => { if (e.code === '23505') throw new UserError('There is already an account with that email. Sign in instead.', 409); throw e; });
     await signIn(req, rep, u.id); await audit(u.id, 'account.created'); return publicUser(u);
@@ -88,7 +93,7 @@ export function publicAuth(app: FastifyInstance) {
         let id = (await one('SELECT user_id FROM login_identities WHERE provider=$1 AND subject=$2', ['google', g.sub]))?.user_id;
         if (!id) {
           const have = await one('SELECT id FROM users WHERE lower(email)=$1', [g.email.toLowerCase()]); if (have) return fail('There is already an account with that email. Sign in with your password.'); // no silent linking: our emails are not verified
-          if (!env.signupsOpen) return fail('New accounts are closed on this server.');
+          if (!(await signupsOpen())) return fail('New accounts are closed on this server.');
           id = (await insert('users', { email: g.email.toLowerCase(), name: g.name ?? g.email })).id; await insert('login_identities', { provider: 'google', subject: g.sub, user_id: id });
         }
         await signIn(req, rep, id); return rep.redirect('/');

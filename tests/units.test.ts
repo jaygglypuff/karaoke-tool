@@ -9,7 +9,7 @@ import { DesignSchema } from '../src/shared/schema.ts';
 import { paginate } from '../src/shared/karaoke.ts';
 import type { Line } from '../src/shared/types.ts';
 
-const base: Snapshot = { paused: false, cancelled: false, auto: false, song: { confirmed: true, candidates: 0, searched: true }, source: true, sourceUrl: false, rights: true, analyzed: true, detailWanted: false, prompt: true, cover: { status: 'ready', approved: true, qc: 'pass' }, wantsVideo: true, lyrics: true, lyricsReviewed: true, synced: true, syncCurrent: true, render: 'none', liveJob: null, failedJob: null };
+const base: Snapshot = { paused: false, cancelled: false, auto: false, api: true, song: { confirmed: true, candidates: 0, searched: true }, source: true, sourceUrl: false, rights: true, analyzed: true, detailWanted: false, prompt: true, cover: { status: 'ready', approved: true, qc: 'pass' }, wantsVideo: true, lyrics: true, lyricsReviewed: true, synced: true, syncCurrent: true, render: 'none', liveJob: null, failedJob: null };
 const step = (o: Partial<Snapshot>) => nextStep({ ...base, ...o });
 test('the next step, in order', () => {
   expect(step({ song: { confirmed: false, candidates: 0, searched: false } })).toMatchObject({ enqueue: 'identify' }); expect(step({ song: { confirmed: false, candidates: 3, searched: true } }).status).toBe('awaiting_confirmation');

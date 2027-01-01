@@ -8,20 +8,28 @@ const e = process.env;
 const str = (k: string, d = '') => e[k]?.trim() || d;
 const num = (k: string, d: number) => (Number.isFinite(Number(e[k])) && e[k] ? Number(e[k]) : d);
 
+/** Railway gives a service its public address. Everything else still comes from .env or the host's variables. */
+const railway = str('RAILWAY_PUBLIC_DOMAIN');
+/** PAID_APIS=off is a lock: pay-per-use keys are ignored, so nothing here can run up a bill. Covers then come from Claude through the ACE Music connector. */
+const paid = str('PAID_APIS', 'on') !== 'off';
+
 export const env = {
+  paidApis: paid,
   databaseUrl: str('DATABASE_URL'),
   appSecret: str('APP_SECRET'),
-  appUrl: str('APP_URL', 'http://localhost:8080').replace(/\/$/, ''),
+  appUrl: str('APP_URL', railway ? `https://${railway}` : 'http://localhost:8080').replace(/\/$/, ''),
   port: num('PORT', 8080),
   dataDir: resolve(str('DATA_DIR', './data')),
-  aceKey: str('ACE_API_KEY'),
+  aceKey: paid ? str('ACE_API_KEY') : '',
   aceBase: str('ACE_API_BASE_URL', 'https://api.acemusic.ai').replace(/\/$/, ''),
   aceCoverBeta: str('ACE_COVER_BETA', 'cover-2026-12-24'),
-  anthropicKey: str('ANTHROPIC_API_KEY'),
+  anthropicKey: paid ? str('ANTHROPIC_API_KEY') : '',
   claudeModel: str('CLAUDE_MODEL', 'claude-opus-5-6'),
   s3: {
     bucket: str('S3_BUCKET'), region: str('S3_REGION', 'us-east-1'), endpoint: str('S3_ENDPOINT'),
     key: str('S3_ACCESS_KEY_ID'), secret: str('S3_SECRET_ACCESS_KEY'),
+    // Most compatible stores want the bucket in the path. Railway's want it in the host name.
+    pathStyle: str('S3_URL_STYLE', !str('S3_ENDPOINT') || /storageapi\.dev/.test(str('S3_ENDPOINT')) ? 'virtual' : 'path') === 'path',
   },
   spotify: { id: str('SPOTIFY_CLIENT_ID'), secret: str('SPOTIFY_CLIENT_SECRET') },
   oauth: {
@@ -35,9 +43,10 @@ export const env = {
   maxUploadBytes: num('MAX_UPLOAD_MB', 200) * 1024 * 1024,
   workerIo: num('WORKER_IO', 8),
   workerCpu: num('WORKER_CPU', 1),
-  renderProcesses: num('RENDER_PROCESSES', Math.max(1, Math.floor(cpus().length / 2))),
-  signupsOpen: str('SIGNUPS', 'open') !== 'closed',
-  trustProxy: str('TRUST_PROXY') === 'true',
+  renderProcesses: num('RENDER_PROCESSES', Math.min(4, Math.max(1, Math.floor(cpus().length / 2)))),
+  /** open, closed, or first: the first person to register owns the studio and then it closes. */
+  signups: str('SIGNUPS', railway ? 'first' : 'open'),
+  trustProxy: str('TRUST_PROXY', railway ? 'true' : '') === 'true',
   production: e.NODE_ENV === 'production',
   test: e.NODE_ENV === 'test',
 };

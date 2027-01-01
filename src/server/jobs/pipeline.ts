@@ -1,8 +1,9 @@
 import { one, q, tx, insert, update, type Row, type Tx } from '../db.ts';
-import { emit, notify } from '../util.ts';
+import { emit, notify, UserError } from '../util.ts';
 import { NEEDS_YOU, type Status } from '../../shared/types.ts';
 import { defaultDesign, type Design } from '../../shared/design.ts';
 import { aceCaption } from '../services/arrange.ts';
+import { aceAccount } from '../services/ace.ts';
 import { enqueue, PIPELINE } from './queue.ts';
 import { nextStep, type Snapshot } from './next-step.ts';
 
@@ -19,7 +20,7 @@ async function snapshot(p: Row, c: Tx): Promise<Snapshot & { design?: Row; cover
   const jobs = await q(`SELECT type,status,error FROM jobs WHERE project_id=$1 AND type=ANY($2) AND status IN ('queued','running','failed') ORDER BY created_at DESC LIMIT 5`, [p.id, PIPELINE], c);
   const live = jobs.find((j) => j.status !== 'failed'), failed = jobs.find((j) => j.status === 'failed');
   return {
-    paused: p.paused, cancelled: p.cancelled, auto: p.auto, song: { confirmed: !!s.confirmed_at, candidates: s.candidates.length, searched: !!s.external.searched },
+    paused: p.paused, cancelled: p.cancelled, auto: p.auto, api: !!(await aceAccount(p.user_id, c)), song: { confirmed: !!s.confirmed_at, candidates: s.candidates.length, searched: !!s.external.searched },
     source: !!p.source_asset_id, sourceUrl: !!set.sourceUrl, rights: !!p.rights, analyzed: !!an, detailWanted: !!set.detailed && !an?.detailed, prompt: !!p.prompt_id,
     cover: cover ? { status: cover.status, approved: !!cover.approved_at, qc: cover.qc?.verdict ?? null } : null, wantsVideo: set.wantsVideo !== false,
     lyrics: !!ly, lyricsReviewed: !!ly?.reviewed, synced: !!sync, syncCurrent: sync?.lyrics_version === ly?.version, render: !rn ? 'none' : rn.status === 'done' ? 'done' : rn.status === 'failed' ? 'failed' : rn.status === 'superseded' ? 'none' : 'active',
@@ -50,7 +51,7 @@ export async function advance(projectId: string, opts: { clear?: boolean } = {})
     }
   });
 }
-const SAY: Partial<Record<Status, string>> = { awaiting_confirmation: 'Choose the right recording', awaiting_source: 'Recording needed', awaiting_arrangement: 'Arrangement ready to review', awaiting_review: 'Instrumental ready: please listen', awaiting_lyrics: 'Lyrics needed', ready_to_render: 'Lyrics synchronized: ready to render', completed: 'Finished', failed: 'Something went wrong' };
+const SAY: Partial<Record<Status, string>> = { awaiting_confirmation: 'Choose the right recording', awaiting_source: 'Recording needed', awaiting_arrangement: 'Arrangement ready to review', awaiting_cover: 'Ready for Claude', awaiting_review: 'Instrumental ready: please listen', awaiting_lyrics: 'Lyrics needed', ready_to_render: 'Lyrics synchronized: ready to render', completed: 'Finished', failed: 'Something went wrong' };
 async function onChange(p: Row, st: Status, note: string | undefined, c: Tx) {
   if (SAY[st] && (st === 'completed' || NEEDS_YOU.includes(st))) await notify(p.user_id, st, `${SAY[st]} · ${p.name}`, note, p.id, c);
   if (st === 'completed') for (const k of await q(`SELECT id FROM connections WHERE user_id=$1 AND is_default AND status='connected' AND provider IN ('google-drive','dropbox','onedrive','s3')`, [p.user_id], c))
@@ -63,6 +64,20 @@ export async function newCover(p: Row, promptId: string, c: Tx): Promise<Row> {
   const cv = await insert('covers', { project_id: p.id, version_no: n, source_asset_id: p.source_asset_id, prompt_id: pr.id, caption: aceCaption(pr.caption, pr.exclusions), reference_mode: pr.reference_mode }, c);
   await c.query('UPDATE projects SET cover_id=$2, prompt_id=$3, updated_at=now() WHERE id=$1', [p.id, cv.id, pr.id]);
   return cv;
+}
+/** Takes finished instrumentals made outside the studio. Each becomes a version; an approved one stays in use until the user picks another. */
+export async function importCovers(p: Row, items: { url?: string; assetId?: string }[]): Promise<{ versions: number[] }> {
+  if (!p.source_asset_id || !p.rights) throw new UserError('Add a recording and confirm your rights first.'); if (!p.prompt_id) throw new UserError('This song is still being analyzed. Try again in a minute.');
+  const bare = (u: string) => u.split('?')[0], versions = await tx(async (c) => {
+    await c.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`project:${p.id}`]); const now = (await one('SELECT * FROM projects WHERE id=$1', [p.id], c))!, current = now.cover_id ? await one('SELECT * FROM covers WHERE id=$1', [now.cover_id], c) : undefined;
+    const had = await q(`SELECT version_no, import FROM covers WHERE project_id=$1 AND origin='import' AND status<>'failed'`, [p.id], c), out: number[] = []; let first: string | null = null;
+    for (const i of items) {
+      const same = i.url && had.find((h) => h.import.url && bare(h.import.url) === bare(i.url!)); if (same) { out.push(same.version_no); continue; } // the same delivery sent twice
+      const cv = await newCover({ ...now }, now.prompt_id, c); await update('covers', cv.id, { origin: 'import', import: i }, c); await enqueue({ type: 'cover', userId: p.user_id, projectId: p.id, payload: { coverId: cv.id }, dedupe: `cover:${cv.id}` }, c); first ??= cv.id; out.push(cv.version_no); had.push({ version_no: cv.version_no, import: i });
+    }
+    await c.query('UPDATE projects SET cover_id=$2 WHERE id=$1', [p.id, current && (current.approved_at || !first) ? current.id : first ?? now.cover_id]); return out;
+  });
+  await advance(p.id, { clear: true }); return { versions };
 }
 export async function approveCover(coverId: string, by: string, c?: Tx) {
   await q('UPDATE covers SET approved_at=now(), approved_by=$2 WHERE id=$1 AND approved_at IS NULL', [coverId, by], c);

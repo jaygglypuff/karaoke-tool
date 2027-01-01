@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { client, post, useApi } from '../api.ts';
 import { Button, Note, Text } from '../ui.tsx';
 
-function Frame({ title, children, foot }: { title: string; children: ReactNode; foot?: ReactNode }) { return <main className="auth"><div className="auth-art" aria-hidden><p><span>Sing it</span> your own way</p></div><section><img src="/icon.svg" width={44} height={44} alt="" /><h1>{title}</h1>{children}{foot && <p className="auth-foot">{foot}</p>}</section></main>; }
+export function Frame({ title, children, foot }: { title: string; children: ReactNode; foot?: ReactNode }) { return <main className="auth"><div className="auth-art" aria-hidden><p><span>Sing it</span> your own way</p></div><section><img src="/icon.svg" width={44} height={44} alt="" /><h1>{title}</h1>{children}{foot && <p className="auth-foot">{foot}</p>}</section></main>; }
 function useForm(path: string, after?: (r: any) => void) { const [busy, setB] = useState(false), [error, setE] = useState(''), nav = useNavigate(); return { busy, error, submit: async (e: FormEvent, body: object) => { e.preventDefault(); setB(true); setE(''); try { const r = await post(path, body); if (after) after(r); else { client.clear(); client.setQueryData(['/api/me'], r); nav('/', { replace: true }); } } catch (x) { setE((x as Error).message); } setB(false); } }; }
 
 export function SignIn({ create }: { create?: boolean }) {

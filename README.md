@@ -2,7 +2,48 @@
 
 Makes instrumental karaoke covers with ACE Music and turns them into synchronized lyric videos. One song at a time, or a spreadsheet of hundreds.
 
+There are two ways to make the covers:
+
+- **With your plans (no extra bill):** Claude makes them in a chat, using the ACE Music connector and your ACE Music plan's credits, and delivers them to the studio. Needs a paid ACE Music plan, because downloads do.
+- **With the ACE Music API (pay per use, about $0.31 a song):** the studio orders them by itself.
+
 It runs on your own server: a web app, a background worker and PostgreSQL. How it is built and why: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Install on Railway
+
+This uses one service, a PostgreSQL database and a storage bucket. Your computer can be off.
+
+1. In Railway, create a project with **Deploy from GitHub repo** and choose this repository. The first deploy fails because it has no settings yet.
+2. In the same project, add a **PostgreSQL** database and a **Bucket**.
+3. Open the service, go to **Settings > Networking** and generate a domain. Use port `8080`.
+4. Open **Variables > Raw Editor** and paste this. Replace the `APP_SECRET` value with at least 32 random characters, for example from a password manager. If your database or bucket has another name, change `Postgres` or `Bucket` to match.
+
+   ```
+   APP_SECRET=replace-with-a-long-random-value
+   PAID_APIS=off
+   PORT=8080
+   DATABASE_URL=${{Postgres.DATABASE_URL}}
+   S3_BUCKET=${{Bucket.BUCKET}}
+   S3_ENDPOINT=${{Bucket.ENDPOINT}}
+   S3_REGION=${{Bucket.REGION}}
+   S3_ACCESS_KEY_ID=${{Bucket.ACCESS_KEY_ID}}
+   S3_SECRET_ACCESS_KEY=${{Bucket.SECRET_ACCESS_KEY}}
+   RENDER_PROCESSES=2
+   ```
+5. Deploy, open the domain and **create your account straight away**. The first account owns the studio, and then registration closes.
+6. In the studio, open **Settings** and follow the steps under **Claude**.
+
+Keep a copy of `APP_SECRET`. `PAID_APIS=off` is a lock: API keys are ignored, so the studio cannot run up an ACE Music or Claude API bill. Railway itself bills usage above what your plan includes, mostly memory and, while videos render, CPU. Set a usage limit in your Railway workspace if you want a hard stop. `scripts/backup.sh` is for Docker installs; on Railway, use its database backups and download finished songs from the studio.
+
+## Make covers with Claude
+
+Settings shows the addresses to copy. In Claude, add two custom connectors, **ACE Music** (`https://acemusic.ai/mcp`) and **Karaoke Cover Studio** (`https://your-studio/mcp`). Then:
+
+1. In the studio, add songs with their recordings and confirm your rights. They stop at **Ready for Claude**.
+2. In a Claude chat with both connectors on, ask: *Make the covers that are waiting in my Karaoke Cover Studio.*
+3. Back in the studio, listen, approve, add lyrics and render.
+
+Claude gets a link to your recording that works for two hours. It cannot confirm rights, approve covers or publish. You can also make a cover on acemusic.ai yourself and add the file on the song's page.
 
 ## Install with Docker
 
@@ -29,15 +70,15 @@ your.domain {
 }
 ```
 
-With nginx, also set `client_max_body_size 210m;`, and `proxy_buffering off;` so live updates arrive. Set `SIGNUPS=closed` once everyone has an account: any registered user can spend the server's ACE Music credit.
+With nginx, also set `client_max_body_size 210m;`, and `proxy_buffering off;` so live updates arrive. Set `SIGNUPS=closed` once everyone has an account, or `SIGNUPS=first` from the start if only you will use it.
 
 ## Connect the services
 
-Only ACE Music is required. Everything else can be added later. Settings shows what is set up. After changing `.env`, run `docker compose up -d`.
+All of these are optional if Claude makes the covers. Settings shows what is set up. After changing `.env`, run `docker compose up -d`.
 
 | Service | What it adds | Where to get it | Variables |
 |---|---|---|---|
-| **ACE Music** | Generates the covers | API key from the [ACE Music](https://acemusic.ai) developer console | `ACE_API_KEY`, or each user adds their own in Settings |
+| ACE Music API | The studio orders covers itself | API key from the [ACE Music](https://acemusic.ai) developer console | `ACE_API_KEY`, or each user adds their own in Settings |
 | Claude | Arrangements written for each song, and the assistant | [Claude Console](https://platform.claude.com) | `ANTHROPIC_API_KEY` |
 | Google | Drive, YouTube and Google sign-in | Google Cloud console: enable the Drive API and YouTube Data API v3, create a *Web application* OAuth client | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` |
 | Dropbox | Cloud copies | Dropbox App Console, scopes `account_info.read`, `files.metadata.read`, `files.content.read`, `files.content.write` | `DROPBOX_CLIENT_ID`, `DROPBOX_CLIENT_SECRET` |

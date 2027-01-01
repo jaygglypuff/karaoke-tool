@@ -9,6 +9,7 @@ import './styles.css';
 import { ago, ApiError, client, post, refresh, useApi, useLive } from './api.ts';
 import { Button, Empty, Spinner, Toasts, usePhone } from './ui.tsx';
 import { Forgot, Reset, SignIn } from './pages/auth.tsx';
+import { Authorize, takeNext } from './pages/claude.tsx';
 import { Dashboard } from './pages/home.tsx';
 import { Create, Discovery } from './pages/create.tsx';
 import { Projects } from './pages/projects.tsx';
@@ -24,19 +25,20 @@ function Notices() {
 }
 /** One component for both layouts, so turning a phone or resizing a window never unmounts the page and loses what was typed. Phones get their own chrome: five destinations in reach of a thumb, everything else one tap further. */
 function Shell({ phone }: { phone: boolean }) {
-  const loc = useLocation(), [chat, setChat] = useState(() => !phone && localStorage.getItem('assistant') === 'open'), inside = /^\/projects\/./.test(loc.pathname), flip = (v: boolean) => { setChat(v); if (!phone) localStorage.setItem('assistant', v ? 'open' : ''); };
+  const loc = useLocation(), helper = useApi('/api/status').data?.claude, [open, setChat] = useState(() => !phone && localStorage.getItem('assistant') === 'open'), inside = /^\/projects\/./.test(loc.pathname), flip = (v: boolean) => { setChat(v); if (!phone) localStorage.setItem('assistant', v ? 'open' : ''); };
+  const chat = open && helper; // the built-in assistant needs a Claude API key
   useEffect(() => { window.scrollTo(0, 0); if (phone) setChat(false); }, [loc.pathname]); // eslint-disable-line
   return <div className={phone ? `phone ${inside ? 'inside' : ''}` : `shell ${chat ? 'with-chat' : ''}`}>
-    {phone ? !inside && <div className="phone-top"><Link to="/" className="brand"><img src="/icon.svg" width={26} height={26} alt="" />Cover Studio</Link><div className="row"><Button kind="quiet" icon={<Sparkles size={19} />} aria-label="Assistant" onClick={() => flip(true)} /><Notices /></div></div>
+    {phone ? !inside && <div className="phone-top"><Link to="/" className="brand"><img src="/icon.svg" width={26} height={26} alt="" />Cover Studio</Link><div className="row">{helper && <Button kind="quiet" icon={<Sparkles size={19} />} aria-label="Assistant" onClick={() => flip(true)} />}<Notices /></div></div>
       : <aside className="side"><a className="skip" href="#main">Skip to content</a><Link to="/" className="brand"><img src="/icon.svg" width={30} height={30} alt="" />Cover Studio</Link><nav aria-label="Main">{NAV.map((g, i) => <div key={i}>{g.map(([to, l, I]) => <NavLink key={to} to={to} end={to === '/'}><I size={18} />{l}</NavLink>)}</div>)}</nav></aside>}
-    <div className="main-col" key="page">{!phone && <div className="topbar"><Button kind={chat ? 'plain' : 'quiet'} icon={<Sparkles size={17} />} aria-pressed={chat} onClick={() => flip(!chat)}>Assistant</Button><Notices /></div>}<main id="main" key="main"><Suspense fallback={<Spinner />}><Outlet /></Suspense></main></div>
+    <div className="main-col" key="page">{!phone && <div className="topbar">{helper && <Button kind={chat ? 'plain' : 'quiet'} icon={<Sparkles size={17} />} aria-pressed={chat} onClick={() => flip(!chat)}>Assistant</Button>}<Notices /></div>}<main id="main" key="main"><Suspense fallback={<Spinner />}><Outlet /></Suspense></main></div>
     {phone && <nav className="dock" aria-label="Main"><NavLink to="/" end><House size={21} />Home</NavLink><NavLink to="/projects"><FolderOpen size={21} />Projects</NavLink><NavLink to="/create" className="dock-main" aria-label="Create cover"><CirclePlus size={26} /></NavLink><NavLink to="/bulk"><Layers size={21} />Queue</NavLink><NavLink to="/more"><Menu size={21} />More</NavLink></nav>}
     {chat && <Suspense fallback={null}><Assistant onClose={() => flip(false)} /></Suspense>}</div>;
 }
 const More = () => <><h1>More</h1><div className="more panel">{NAV.flat().filter(([to]) => !['/', '/create', '/projects', '/bulk'].includes(to)).map(([to, l, I]) => <Link key={to} to={to}><I size={20} />{l}</Link>)}</div></>;
-function Inside() { const { data, error, isLoading, refetch } = useApi('/api/me'), phone = usePhone(); useLive(!!data); if (isLoading) return <Spinner />; if (error instanceof ApiError && error.status === 401) return <Navigate to="/login" replace />; if (!data) return <Empty title="The studio cannot be reached" action={<Button onClick={() => refetch()}>Try again</Button>}>{(error as Error | null)?.message}</Empty>; return <Shell phone={phone} />; }
+function Inside() { const { data, error, isLoading, refetch } = useApi('/api/me'), phone = usePhone(); useLive(!!data); if (isLoading) return <Spinner />; if (error instanceof ApiError && error.status === 401) return <Navigate to="/login" replace />; const next = data && takeNext(); if (next) return <Navigate to={next} replace />; if (!data) return <Empty title="The studio cannot be reached" action={<Button onClick={() => refetch()}>Try again</Button>}>{(error as Error | null)?.message}</Empty>; return <Shell phone={phone} />; }
 
 createRoot(document.getElementById('root')!).render(<StrictMode><QueryClientProvider client={client}><BrowserRouter><Routes>
-  <Route path="/login" element={<SignIn />} /><Route path="/register" element={<SignIn create />} /><Route path="/forgot" element={<Forgot />} /><Route path="/reset" element={<Reset />} />
+  <Route path="/login" element={<SignIn />} /><Route path="/register" element={<SignIn create />} /><Route path="/forgot" element={<Forgot />} /><Route path="/reset" element={<Reset />} /><Route path="/authorize" element={<Authorize />} />
   <Route element={<Inside />}><Route index element={<Dashboard />} /><Route path="create" element={<Create />} /><Route path="discover" element={<Discovery />} /><Route path="bulk" element={<Bulk />} /><Route path="bulk/new" element={<NewBatch />} /><Route path="bulk/:id" element={<Batch />} /><Route path="projects" element={<Projects />} /><Route path="projects/:id" element={<Project />} /><Route path="studio" element={<Projects video />} /><Route path="library" element={<Library />} /><Route path="templates" element={<Templates />} /><Route path="storage" element={<Storage />} /><Route path="publishing" element={<Publishing />} /><Route path="settings" element={<SettingsPage />} /><Route path="account" element={<Account />} /><Route path="more" element={<More />} /><Route path="*" element={<Empty title="There is no page here" action={<Link className="btn plain" to="/">Go to the dashboard</Link>} />} /></Route>
 </Routes><Toasts /></BrowserRouter></QueryClientProvider></StrictMode>);

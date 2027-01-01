@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { randomUUID } from 'node:crypto';
 import { env } from '../env.ts';
-import { insert, one, q, tx, update, type Row } from '../db.ts';
+import { insert, one, q, tx, update, type Row, type Tx } from '../db.ts';
 import { ACE_PRICES } from '../../shared/types.ts';
 import { FatalError, Later, sha256, unseal, usage } from '../util.ts';
 import { extOf, toLocal, withTemp } from './storage.ts';
@@ -17,8 +17,9 @@ export type Capability = 'song_cover' | 'score_transcribe' | 'song_describe';
 const LIMITS: Record<Capability, number> = { song_cover: 2, score_transcribe: 2, song_describe: 1 };
 
 export interface AceAccount { key: string; ref: string; own: boolean }
-export async function aceAccount(userId: string): Promise<AceAccount | null> {
-  const s = await one('SELECT ciphertext FROM user_secrets WHERE user_id=$1 AND name=$2', [userId, 'ace']);
+export async function aceAccount(userId: string, c?: Tx): Promise<AceAccount | null> {
+  if (!env.paidApis) return null;
+  const s = await one('SELECT ciphertext FROM user_secrets WHERE user_id=$1 AND name=$2', [userId, 'ace'], c);
   const key = s ? unseal(s.ciphertext) : env.aceKey;
   return key ? { key, ref: sha256(key).slice(0, 16), own: !!s } : null;
 }

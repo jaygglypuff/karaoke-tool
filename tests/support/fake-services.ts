@@ -1,12 +1,13 @@
 /** Test-only stand-ins for the song catalogues, Google (sign-in, Drive, YouTube) and an S3 bucket. */
 import { createServer, type IncomingMessage } from 'node:http';
 import { createHash } from 'node:crypto';
-export interface FakeServices { url: string; close(): void; drive: Map<string, any>; videos: any[]; s3: Map<string, Buffer>; driveDown: number; catalogue: (term: string) => any[]; cut: number }
+export interface FakeServices { url: string; close(): void; drive: Map<string, any>; videos: any[]; s3: Map<string, Buffer>; files: Map<string, [Buffer, string]>; driveDown: number; catalogue: (term: string) => any[]; cut: number }
 export async function fakeServices(): Promise<FakeServices> {
-  const f: FakeServices = { url: '', close: () => srv.close(), drive: new Map(), videos: [], s3: new Map(), driveDown: 0, cut: 0, catalogue: (t) => [{ trackId: 1, trackName: t.replace(/ Test Artist$/, ''), artistName: 'Test Artist', collectionName: 'Album', releaseDate: '2001-01-01', trackTimeMillis: 50_000, primaryGenreName: 'Pop', trackViewUrl: 'https://music.apple.com/x' }] };
+  const f: FakeServices = { url: '', close: () => srv.close(), drive: new Map(), videos: [], s3: new Map(), files: new Map(), driveDown: 0, cut: 0, catalogue: (t) => [{ trackId: 1, trackName: t.replace(/ Test Artist$/, ''), artistName: 'Test Artist', collectionName: 'Album', releaseDate: '2001-01-01', trackTimeMillis: 50_000, primaryGenreName: 'Pop', trackViewUrl: 'https://music.apple.com/x' }] };
   const body = async (r: IncomingMessage) => { const c: Buffer[] = []; for await (const x of r) c.push(x as Buffer); return Buffer.concat(c); }; let n = 0; const sessions = new Map<string, any>();
   const srv = createServer(async (req, res) => {
     const u = new URL(req.url!, 'http://x'), p = u.pathname, data = await body(req), json = (o: unknown, c = 200, h = {}) => { res.writeHead(c, { 'content-type': 'application/json', ...h }); res.end(JSON.stringify(o)); };
+    const file = f.files.get(p); if (file) { res.writeHead(200, { 'content-type': file[1] }); return res.end(file[0]); }
     if (p === '/itunes.apple.com/search') return json({ results: f.catalogue(u.searchParams.get('term')!) }); if (p.startsWith('/musicbrainz.org')) return json({ recordings: [] });
     if (p === '/www.youtube.com/oembed') return json({ title: 'Test Artist - Linked Song (Official Video)', author_name: 'Test Artist', thumbnail_url: 'https://i.ytimg.com/x.jpg' });
     if (p === '/oauth2.googleapis.com/token') return json({ access_token: 'g-token', refresh_token: 'g-refresh', expires_in: 3600 }); if (p === '/openidconnect.googleapis.com/v1/userinfo') return json({ sub: '1', email: 'studio@example.com', email_verified: true, name: 'Studio' });
