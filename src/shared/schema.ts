@@ -1,0 +1,23 @@
+import { z } from 'zod';
+import { FONTS } from './design.ts';
+import { RIGHTS_BASIS } from './types.ts';
+const hex = z.string().regex(/^#[0-9a-f]{6}$/i), n = (a: number, b: number) => z.number().min(a).max(b);
+export const DesignSchema = z.object({
+  template: z.string().max(40), aspect: z.enum(['16:9', '9:16', '1:1']), resolution: z.enum(['720p', '1080p', '4k']), fps: z.union([z.literal(24), z.literal(30)]),
+  background: z.object({ kind: z.enum(['scene', 'color', 'gradient', 'image', 'video']), scene: z.enum(['none', 'velvet', 'ridges', 'bokeh', 'strings', 'keys', 'ribbons', 'lake', 'grid', 'leaks']), colors: z.tuple([hex, hex, hex]), assetId: z.uuid().nullable(), dim: n(0, 0.9), motion: n(0, 2) }),
+  type: z.object({ family: z.enum(FONTS), size: n(30, 160), weight: z.union([z.literal(400), z.literal(600), z.literal(700)]), color: hex, sungColor: hex, outline: n(0, 12), outlineColor: hex, shadow: n(0, 1), align: z.enum(['left', 'center', 'right']), y: n(0.1, 0.9), lineSpacing: n(1, 2.5), uppercase: z.boolean() }),
+  highlight: z.enum(['line', 'word', 'sweep']), layout: z.enum(['page', 'scroll']), lines: z.number().int().min(1).max(5), transition: z.enum(['fade', 'rise', 'none']), lead: n(0.3, 6), countdown: z.boolean(),
+  intro: z.object({ mode: z.enum(['none', 'overlay', 'card']), seconds: n(1, 15), title: z.string().max(120), subtitle: z.string().max(120) }), outro: z.object({ enabled: z.boolean(), seconds: n(1, 15), text: z.string().max(120) }),
+  brand: z.object({ text: z.string().max(60), logoAssetId: z.uuid().nullable(), corner: z.enum(['tl', 'tr', 'bl', 'br']) }), fades: z.object({ audioIn: n(0, 10), audioOut: n(0, 10), videoIn: n(0, 10), videoOut: n(0, 10) }), progressBar: z.boolean(),
+});
+const t = z.number().min(0).max(1000);
+export const LinesSchema = z.array(z.object({
+  id: z.string().min(1).max(40), text: z.string().min(1).max(400), section: z.string().max(60).optional(), start: t.nullable(), end: t.nullable(),
+  words: z.array(z.object({ text: z.string().max(100), start: t, end: t })).max(120), origin: z.enum(['provided', 'melody', 'estimated', 'manual']), confidence: n(0, 1),
+})).max(600);
+export const RightsSchema = z.object({
+  basis: z.enum(Object.keys(RIGHTS_BASIS) as [keyof typeof RIGHTS_BASIS, ...(keyof typeof RIGHTS_BASIS)[]]), confirmed: z.literal(true, { error: 'Tick the box to confirm your rights.' }), note: z.string().max(1000).default(''), credit: z.string().max(500).default(''),
+});
+export const SettingsSchema = z.object({
+  preference: z.string().max(300), instruction: z.string().max(500), melodyRole: z.enum(['guide', 'lead', 'space']), referenceMode: z.enum(['score', 'audio']), lossless: z.enum(['flac', 'wav']).nullable(), wantsVideo: z.boolean(), detailed: z.boolean(), outputFolder: z.string().max(300),
+}).partial();

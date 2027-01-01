@@ -1,0 +1,112 @@
+import type { Line, Word } from './types.ts';
+
+export const newId = () => Math.random().toString(36).slice(2, 10);
+
+export interface ParsedLine { text: string; section?: string; start?: number; words?: Word[] }
+
+const STAMP = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
+const secs = (m: string, s: string, f?: string) => +m * 60 + +s + (f ? +f / 10 ** f.length : 0);
+
+/** Plain lyrics with [Section] tags, LRC, or enhanced LRC with <mm:ss.xx> word stamps. Nothing is invented or corrected. */
+export function parseLyrics(body: string): ParsedLine[] {
+  const out: ParsedLine[] = [];
+  let section: string | undefined;
+  let offset = 0;
+  for (const raw of body.replace(/\r\n?/g, '\n').split('\n')) {
+    const line = raw.trim();
+    if (!line) continue;
+    const off = line.match(/^\[offset:\s*([+-]?\d+)\]$/i);
+    if (off) { offset = -Number(off[1]) / 1000; continue; }
+    if (/^\[(ti|ar|al|au|by|re|ve|length|la):.*\]$/i.test(line)) continue;
+    const stamps = [...line.matchAll(STAMP)].filter((m, i, a) => m.index === a.slice(0, i).reduce((n, x) => n + x[0].length, 0));
+    const rest = line.slice(stamps.reduce((n, m) => n + m[0].length, 0)).trim();
+    const tag = rest.match(/^\[([^\]]+)\]$/);
+    if (tag) { section = tag[1].trim(); continue; }
+    if (!rest) continue;
+    const { text, words } = wordStamps(rest, offset);
+    if (!text) continue;
+    if (stamps.length) for (const m of stamps) out.push({ text, section, start: Math.max(0, secs(m[1], m[2], m[3]) + offset), words: stamps.length === 1 ? words : undefined });
+    else out.push({ text, section });
+  }
+  if (out.length && out.every((l) => l.start !== undefined)) out.sort((a, b) => a.start! - b.start!);
+  return out;
+}
+function wordStamps(s: string, offset: number): { text: string; words?: Word[] } {
+  if (!/<\d+:\d+/.test(s)) return { text: s };
+  const parts = [...s.matchAll(/<(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?>([^<]*)/g)];
+  const words: Word[] = [];
+  parts.forEach((p, i) => {
+    const text = p[4].trim();
+    const start = secs(p[1], p[2], p[3]) + offset;
+    if (!text) return;
+    const n = parts[i + 1];
+    words.push({ text, start, end: n ? secs(n[1], n[2], n[3]) + offset : start + 0.5 });
+  });
+  return { text: words.map((w) => w.text).join(' '), words };
+}
+
+/** Rough syllable weight. Works for Latin script; other scripts fall back to character count. */
+export function syllables(word: string): number {
+  const w = word.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  if (!/[a-z]/.test(w)) return Math.max(1, [...w.replace(/[\p{P}\s]/gu, '')].length);
+  const groups = w.replace(/[^a-z]/g, '').replace(/(?<=[^aeiouyl])e$/, '').match(/[aeiouy]+/g);
+  return Math.max(1, groups?.length ?? 1);
+}
+export const lineWeight = (t: string) => splitWords(t).reduce((n, w) => n + syllables(w), 0);
+
+/** Words for highlighting. Languages written without spaces are split by character. */
+export function splitWords(text: string): string[] {
+  if (/[\u3040-\u30ff\u3400-\u9fff]/.test(text) && !/\s/.test(text.trim())) return [...text.trim()];
+  return text.trim().split(/\s+/).filter(Boolean);
+}
+export const needsSpaces = (text: string) => splitWords(text).length < 2 || /\s/.test(text.trim());
+
+export function spreadWords(text: string, start: number, end: number): Word[] {
+  const words = splitWords(text);
+  const w = words.map((x) => syllables(x) + 0.35);
+  const total = w.reduce((a, b) => a + b, 0) || 1;
+  let t = start;
+  return words.map((x, i) => { const s = t; t += ((end - start) * w[i]) / total; return { text: x, start: round(s), end: round(t) }; });
+}
+export const round = (n: number) => Math.round(n * 1000) / 1000;
+
+/** Move or stretch a line and carry its words along proportionally. */
+export function retime(l: Line, start: number, end: number): Line {
+  start = Math.max(0, start); end = Math.max(start + 0.1, end);
+  if (l.start === null || l.end === null || !l.words.length) return { ...l, start: round(start), end: round(end), words: spreadWords(l.text, start, end), origin: 'manual', confidence: 1 };
+  const k = (end - start) / Math.max(0.001, l.end - l.start), s0 = l.start;
+  return { ...l, start: round(start), end: round(end), origin: 'manual', confidence: 1, words: l.words.map((w) => ({ ...w, start: round(start + (w.start - s0) * k), end: round(start + (w.end - s0) * k) })) };
+}
+export function splitLine(l: Line, at: number): [Line, Line] | null {
+  const words = splitWords(l.text);
+  if (at <= 0 || at >= words.length) return null;
+  const sep = needsSpaces(l.text) ? ' ' : '';
+  const mid = l.words[at]?.start ?? (l.start !== null && l.end !== null ? (l.start + l.end) / 2 : null);
+  const mk = (text: string, w: Word[], s: number | null, e: number | null): Line => ({ ...l, id: newId(), text, words: w, start: s, end: e, origin: 'manual', confidence: 1 });
+  return [mk(words.slice(0, at).join(sep), l.words.slice(0, at), l.start, mid), mk(words.slice(at).join(sep), l.words.slice(at), mid, l.end)];
+}
+export function mergeLines(a: Line, b: Line): Line {
+  return { ...a, text: `${a.text}${needsSpaces(a.text + b.text) ? ' ' : ''}${b.text}`, words: [...a.words, ...b.words], end: b.end ?? a.end, origin: 'manual', confidence: 1 };
+}
+
+const stamp = (t: number, br = '[]') => { const cs = Math.round(t * 100); return `${br[0]}${String(Math.floor(cs / 6000)).padStart(2, '0')}:${String(Math.floor((cs % 6000) / 100)).padStart(2, '0')}.${String(cs % 100).padStart(2, '0')}${br[1]}`; };
+export function toLrc(lines: Line[], meta: { title?: string; artist?: string } = {}, words = false) {
+  const head = [meta.title && `[ti:${meta.title}]`, meta.artist && `[ar:${meta.artist}]`].filter(Boolean);
+  return [...head, ...lines.filter((l) => l.start !== null).map((l) => stamp(l.start!) + (words && l.words.length ? l.words.map((w) => `${stamp(w.start, '<>')}${w.text}`).join(' ') : l.text))].join('\n') + '\n';
+}
+export function toSrt(lines: Line[]) {
+  const t = (s: number) => { const ms = Math.round(s * 1000); return `${String(Math.floor(ms / 3600000)).padStart(2, '0')}:${String(Math.floor(ms / 60000) % 60).padStart(2, '0')}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')},${String(ms % 1000).padStart(3, '0')}`; };
+  return lines.filter((l) => l.start !== null && l.end !== null).map((l, i) => `${i + 1}\n${t(l.start!)} --> ${t(l.end!)}\n${l.text}\n`).join('\n');
+}
+
+/** Problems that would make a karaoke video wrong. */
+export function timingProblems(lines: Line[], duration: number): string[] {
+  const p: string[] = [];
+  const untimed = lines.filter((l) => l.start === null || l.end === null).length;
+  if (untimed) p.push(`${untimed} line${untimed > 1 ? 's have' : ' has'} no timing`);
+  const timed = lines.filter((l) => l.start !== null && l.end !== null);
+  for (let i = 1; i < timed.length; i++) if (timed[i].start! < timed[i - 1].start!) { p.push(`"${timed[i].text}" starts before the line above it`); break; }
+  const late = timed.filter((l) => l.end! > duration + 0.25).length;
+  if (late) p.push(`${late} line${late > 1 ? 's run' : ' runs'} past the end of the track`);
+  return p;
+}

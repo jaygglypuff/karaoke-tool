@@ -1,0 +1,44 @@
+import type { Status } from '../../shared/types.ts';
+/** Everything the decision needs, and nothing else. */
+export interface Snapshot {
+  paused: boolean; cancelled: boolean; auto: boolean;
+  song: { confirmed: boolean; candidates: number; searched: boolean };
+  source: boolean; sourceUrl: boolean; rights: boolean;
+  analyzed: boolean; detailWanted: boolean; prompt: boolean;
+  cover: { status: string; approved: boolean; qc: 'pass' | 'warn' | 'fail' | null } | null;
+  wantsVideo: boolean; lyrics: boolean; lyricsReviewed: boolean; synced: boolean; syncCurrent: boolean;
+  render: 'none' | 'active' | 'done' | 'failed';
+  liveJob: string | null; failedJob: { type: string; error: string } | null;
+}
+export interface Step { status: Status; enqueue?: string; note?: string; approve?: boolean }
+const RUNNING: Record<string, Status> = { identify: 'researching', fetch_source: 'researching', analyze: 'analyzing', detail: 'analyzing', arrange: 'analyzing', cover: 'generating', sync: 'synchronizing', render: 'rendering' };
+
+export function nextStep(s: Snapshot): Step {
+  if (s.cancelled) return { status: 'cancelled' };
+  if (s.paused) return { status: 'paused' };
+  if (s.liveJob) return { status: RUNNING[s.liveJob] ?? 'waiting' };
+  if (s.failedJob) return { status: 'failed', note: s.failedJob.error };
+  if (!s.song.confirmed) {
+    if (!s.song.searched) return { status: 'researching', enqueue: 'identify' };
+    return { status: 'awaiting_confirmation', note: s.song.candidates ? `${s.song.candidates} possible recordings found. Choose the right one.` : 'No catalogue match. Check the title and artist, or confirm them as typed.' };
+  }
+  if (!s.source) return s.sourceUrl && s.rights ? { status: 'researching', enqueue: 'fetch_source' } : { status: 'awaiting_source', note: s.rights ? 'Upload the recording you are allowed to use.' : 'Add a recording and confirm your rights to it.' };
+  if (!s.rights) return { status: 'awaiting_source', note: 'Confirm your rights to this recording and composition.' };
+  if (!s.analyzed) return { status: 'analyzing', enqueue: 'analyze' };
+  if (s.detailWanted) return { status: 'analyzing', enqueue: 'detail' };
+  if (!s.prompt) return { status: 'analyzing', enqueue: 'arrange' };
+  if (!s.cover) return s.auto ? { status: 'generating', enqueue: 'cover' } : { status: 'awaiting_arrangement', note: 'Read the arrangement, change what you like, then generate.' };
+  if (s.cover.status === 'queued') return { status: 'generating', enqueue: 'cover' };
+  if (s.cover.status === 'failed') return { status: 'failed', note: 'The last cover could not be generated.' };
+  if (!s.cover.approved) {
+    if (s.auto && s.cover.qc !== 'fail') return { status: 'generating', approve: true };
+    return { status: 'awaiting_review', note: s.cover.qc === 'fail' ? 'Quality checks found a problem. Listen before you decide.' : 'Listen to the whole track, then approve it or try again.' };
+  }
+  if (!s.wantsVideo) return { status: 'completed' };
+  if (!s.lyrics) return { status: 'awaiting_lyrics', note: 'Paste or upload lyrics you are allowed to use.' };
+  if (!s.lyricsReviewed) return { status: 'awaiting_lyrics', note: 'These lyrics were transcribed by machine. Check them, then save.' };
+  if (!s.synced || !s.syncCurrent) return { status: 'synchronizing', enqueue: 'sync' };
+  if (s.render === 'done') return { status: 'completed' };
+  if (s.render === 'failed') return { status: 'failed', note: 'The video could not be rendered.' };
+  return s.auto ? { status: 'rendering', enqueue: 'render' } : { status: 'ready_to_render', note: 'Check the timing and the design, then render the video.' };
+}

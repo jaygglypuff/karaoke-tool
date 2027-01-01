@@ -1,0 +1,98 @@
+# Karaoke Cover Studio: architecture and plan
+
+## System
+
+```
+ Browser (desktop shell / mobile shell, installable PWA)
+    │  REST + Server-Sent Events, session cookie
+ API process (Fastify)  ── serves dist/web, streams media with Range support
+    │
+ PostgreSQL ── all state: accounts, projects, versions, jobs, ACE tasks, usage, audit
+    │  LISTEN/NOTIFY → live updates    │  SKIP LOCKED → job queue
+ Worker process(es) ── analysis, ACE polling, QC, sync, rendering, cloud, publishing
+    │
+ Object storage (local disk or S3-compatible)      FFmpeg + canvas renderer
+```
+
+Three decisions carry most of the weight:
+
+1. **PostgreSQL is also the queue.** A job and the project it changes commit in one
+   transaction, so a crash can never leave them disagreeing. There is no Redis to run.
+2. **One function decides what happens next.** `nextStep()` (`src/server/jobs/next-step.ts`) is pure:
+   project snapshot in, next job or "waiting for you" out. Single-song, bulk, resume and
+   retry all go through it, so every stage is independently resumable.
+3. **One renderer draws preview and export.** `src/shared/karaoke.ts` draws a frame on any
+   Canvas 2D context. The browser preview and the MP4 renderer both call it.
+
+## Production workflow
+
+identify → confirm version → source + rights → analyze → arrangement prompt → ACE cover
+→ retrieve + QC → human approval → lyrics → sync → render → cloud copy → publish (always reviewed)
+
+It stops for a person when the version is ambiguous, rights are unconfirmed, there is no source,
+lyrics are missing, QC fails, or something is about to be published. Single projects also stop before
+spending money and before accepting an instrumental. Bulk projects run through those two,
+because the batch form shows the cost up front and asks once.
+
+## ACE Music API: what the official docs say (read 2027-01-01)
+
+Source of truth: `https://acemusic.ai/api-docs/openapi.json`. Client: `src/server/services/ace.ts`.
+
+| Fact | Consequence here |
+|---|---|
+| Covers: `POST /v1/tasks`, `capability: song_cover`, header `AceMusic-Beta: cover-2026-12-24` | Header only on cover submissions. It is beta: version is overridable with `ACE_COVER_BETA` |
+| Missing/blank `lyrics` = instrumental. `song_cover` has **no** `instrumental` flag | `lyrics` is never sent |
+| `reference_mode: score` keeps melody and chords, changes arrangement; `audio` stays closer | `score` is our default; user can switch |
+| `caption` ≤ 2000 chars. **No negative-prompt field** | Exclusions are written into the caption, and the UI says so |
+| Source: MP3/WAV/FLAC/M4A/OGG, ≤ 64 MB, ≤ 480 s. Output 30–360 s | Validated before upload; large WAVs are losslessly packed to FLAC |
+| Uploads ($0.01) are **not** idempotent, last 7 days | Unique filename per upload, so a lost response is recovered from `GET /v1/uploads` |
+| `Idempotency-Key` is good for 24 h; same key + body + beta = same task | Key and exact body are stored before the first submit |
+| Concurrency per account: cover 2, describe 1, transcribe 2, upload 10 | Enforced in the database, across all workers |
+| Result links die after 7 days | Files are copied into our storage as soon as the task succeeds |
+| Prices: cover $0.30, transcription $0.10, description $0.50 | Shown before spending, always labelled as list prices |
+| **No balance endpoint** | We show our own ledger and link to the ACE console; we never show a made-up balance |
+| `with_timestamps` needs sung lyrics | Instrumentals come back without timing, so sync is done here |
+
+## Lyric synchronization
+
+The instrumental has no voice to align to. The engine (`services/sync.ts`) therefore works in two steps:
+
+1. Time the lyrics on the **source**: from LRC timestamps if supplied, else from the vocal-melody
+   MIDI of ACE `score_transcribe` if the detailed analysis was bought, else from estimated vocal activity.
+2. Map source time onto **generated** time with dynamic time warping over chroma (harmony),
+   transposition-aware, then snap line starts to beats of the generated track.
+
+Each line carries a confidence and its origin. Estimated timing is labelled as such, and the editor has
+tap-to-time, drag, split, merge, shift and stretch for the rest.
+
+## Database
+
+See `src/server/migrations/001_init.sql`. Everything hangs off `users`; every query is scoped by `user_id`.
+Covers are append-only versions; approving one never changes another. Sync data belongs to a *cover*,
+not to a project, because each version has its own timing. Editable documents carry a `version`
+number, and a stale save from a second device is refused with 409 instead of overwriting.
+
+## External services
+
+| Service | Needed for | Configure | Without it |
+|---|---|---|---|
+| ACE Music API | Covers | `ACE_API_KEY`, or per user in Settings | No covers; the app says so |
+| Claude API | Written arrangements, in-app assistant | `ANTHROPIC_API_KEY` | Rule-based arranger; assistant off |
+| iTunes Search, MusicBrainz, oEmbed | Discovery | nothing | n/a |
+| Spotify Web API | Artist and duration for Spotify links | `SPOTIFY_CLIENT_ID/SECRET` | Title only, then iTunes match |
+| Google (Drive, YouTube, sign-in) | Storage, publishing, login | `GOOGLE_CLIENT_ID/SECRET` | Hidden or shown as not configured |
+| Dropbox / Microsoft / Meta | Storage, publishing | `DROPBOX_*`, `MICROSOFT_*`, `META_*` | same |
+| SMTP | Password reset mail | `SMTP_URL`, `MAIL_FROM` | Reset link goes to the server log |
+
+## Risks
+
+- **Song Cover is beta.** A retired version returns `beta_ended`; the app reports it and the header is configurable.
+- **Cover concurrency is 2.** 100 songs are limited by ACE, not by this app.
+- **Automatic sync is an estimate** when no timestamps are supplied. Expect to touch it up.
+- **"Is it really instrumental?"** cannot be proven by local signal checks. We never send lyrics, offer a paid ACE check, and ask a person to listen.
+- **YouTube** keeps uploads from unaudited API projects private. **Meta** needs app review for page publishing.
+- **Rights.** A new arrangement does not clear the composition. Rights are recorded per project and again at publishing.
+
+## Plan
+
+1 foundation → 2 discovery → 3 ACE → 4 lyrics → 5 video → 6 bulk → 7 storage and publishing → 8 QA.

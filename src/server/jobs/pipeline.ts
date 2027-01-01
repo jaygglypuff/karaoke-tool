@@ -1,0 +1,96 @@
+import { one, q, tx, insert, update, type Row, type Tx } from '../db.ts';
+import { emit, notify } from '../util.ts';
+import { NEEDS_YOU, type Status } from '../../shared/types.ts';
+import { defaultDesign, type Design } from '../../shared/design.ts';
+import { aceCaption } from '../services/arrange.ts';
+import { enqueue, PIPELINE } from './queue.ts';
+import { nextStep, type Snapshot } from './next-step.ts';
+
+export interface ProjectSettings { preference?: string; instruction?: string; melodyRole?: 'guide' | 'lead' | 'space'; referenceMode?: 'score' | 'audio'; lossless?: 'flac' | 'wav' | null; wantsVideo?: boolean; detailed?: boolean; sourceUrl?: string; sourceNote?: string; outputFolder?: string; skipIdentify?: boolean }
+
+async function snapshot(p: Row, c: Tx): Promise<Snapshot & { design?: Row; coverRow?: Row }> {
+  const s = (await one('SELECT * FROM songs WHERE id=$1', [p.song_id], c))!;
+  const set = p.settings as ProjectSettings;
+  const an = p.source_asset_id ? await one('SELECT detailed IS NOT NULL AS detailed FROM analyses WHERE asset_id=$1', [p.source_asset_id], c) : undefined;
+  const cover = p.cover_id ? await one('SELECT * FROM covers WHERE id=$1', [p.cover_id], c) : undefined;
+  const ly = await one('SELECT version, reviewed FROM lyrics WHERE project_id=$1', [p.id], c);
+  const sync = cover ? await one('SELECT lyrics_version FROM syncs WHERE cover_id=$1', [cover.id], c) : undefined;
+  const rn = cover ? await one(`SELECT status FROM renders WHERE cover_id=$1 AND kind='full' ORDER BY created_at DESC LIMIT 1`, [cover.id], c) : undefined;
+  const jobs = await q(`SELECT type,status,error FROM jobs WHERE project_id=$1 AND type=ANY($2) AND status IN ('queued','running','failed') ORDER BY created_at DESC LIMIT 5`, [p.id, PIPELINE], c);
+  const live = jobs.find((j) => j.status !== 'failed'), failed = jobs.find((j) => j.status === 'failed');
+  return {
+    paused: p.paused, cancelled: p.cancelled, auto: p.auto, song: { confirmed: !!s.confirmed_at, candidates: s.candidates.length, searched: !!s.external.searched },
+    source: !!p.source_asset_id, sourceUrl: !!set.sourceUrl, rights: !!p.rights, analyzed: !!an, detailWanted: !!set.detailed && !an?.detailed, prompt: !!p.prompt_id,
+    cover: cover ? { status: cover.status, approved: !!cover.approved_at, qc: cover.qc?.verdict ?? null } : null, wantsVideo: set.wantsVideo !== false,
+    lyrics: !!ly, lyricsReviewed: !!ly?.reviewed, synced: !!sync, syncCurrent: sync?.lyrics_version === ly?.version, render: !rn ? 'none' : rn.status === 'done' ? 'done' : rn.status === 'failed' ? 'failed' : rn.status === 'superseded' ? 'none' : 'active',
+    liveJob: live?.type ?? null, failedJob: failed ? { type: failed.type, error: failed.error } : null, coverRow: cover,
+  };
+}
+
+/** Looks at where a project is and starts the next piece of work. Safe to call any number of times. */
+export async function advance(projectId: string, opts: { clear?: boolean } = {}): Promise<void> {
+  await tx(async (c) => {
+    await c.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`project:${projectId}`]);
+    const p = await one('SELECT * FROM projects WHERE id=$1', [projectId], c); if (!p) return;
+    if (opts.clear) await c.query(`UPDATE jobs SET status='dismissed' WHERE project_id=$1 AND status='failed' AND type=ANY($2)`, [projectId, PIPELINE]);
+    for (let i = 0; i < 3; i++) {
+      const s = await snapshot(p, c), step = nextStep(s);
+      if (step.approve) { await approveCover(p.cover_id, 'automatic checks', c); continue; }
+      if (step.enqueue) {
+        let payload: object = {};
+        if (step.enqueue === 'cover') { const cv = p.cover_id && s.cover?.status === 'queued' ? s.coverRow! : await newCover(p, p.prompt_id, c); p.cover_id = cv.id; payload = { coverId: cv.id }; }
+        if (step.enqueue === 'render') payload = { renderId: (await newRender(p, 'full', c)).id };
+        await enqueue({ type: step.enqueue, userId: p.user_id, projectId, payload }, c);
+      }
+      const changed = p.status !== step.status;
+      await c.query('UPDATE projects SET status=$2, status_note=$3, updated_at=CASE WHEN $4 THEN now() ELSE updated_at END WHERE id=$1', [projectId, step.status, step.note ?? null, changed]);
+      if (changed) await onChange(p, step.status, step.note, c);
+      await emit(p.user_id, 'project', projectId, c);
+      return;
+    }
+  });
+}
+const SAY: Partial<Record<Status, string>> = { awaiting_confirmation: 'Choose the right recording', awaiting_source: 'Recording needed', awaiting_arrangement: 'Arrangement ready to review', awaiting_review: 'Instrumental ready: please listen', awaiting_lyrics: 'Lyrics needed', ready_to_render: 'Lyrics synchronized: ready to render', completed: 'Finished', failed: 'Something went wrong' };
+async function onChange(p: Row, st: Status, note: string | undefined, c: Tx) {
+  if (SAY[st] && (st === 'completed' || NEEDS_YOU.includes(st))) await notify(p.user_id, st, `${SAY[st]} · ${p.name}`, note, p.id, c);
+  if (st === 'completed') for (const k of await q(`SELECT id FROM connections WHERE user_id=$1 AND is_default AND status='connected' AND provider IN ('google-drive','dropbox','onedrive','s3')`, [p.user_id], c))
+    await enqueue({ type: 'cloud', userId: p.user_id, projectId: p.id, payload: { connectionId: k.id }, dedupe: `cloud:${p.id}:${k.id}` }, c);
+}
+
+export async function newCover(p: Row, promptId: string, c: Tx): Promise<Row> {
+  const pr = (await one('SELECT * FROM prompts WHERE id=$1', [promptId], c))!;
+  const n = (await one('SELECT coalesce(max(version_no),0)+1 n FROM covers WHERE project_id=$1', [p.id], c))!.n;
+  const cv = await insert('covers', { project_id: p.id, version_no: n, source_asset_id: p.source_asset_id, prompt_id: pr.id, caption: aceCaption(pr.caption, pr.exclusions), reference_mode: pr.reference_mode }, c);
+  await c.query('UPDATE projects SET cover_id=$2, prompt_id=$3, updated_at=now() WHERE id=$1', [p.id, cv.id, pr.id]);
+  return cv;
+}
+export async function approveCover(coverId: string, by: string, c?: Tx) {
+  await q('UPDATE covers SET approved_at=now(), approved_by=$2 WHERE id=$1 AND approved_at IS NULL', [coverId, by], c);
+}
+export async function designFor(projectId: string, userId: string, c?: Tx): Promise<{ doc: Design; version: number }> {
+  const d = await one('SELECT doc, version FROM designs WHERE project_id=$1', [projectId], c);
+  if (d) return d as any;
+  const prefs = (await one('SELECT prefs FROM users WHERE id=$1', [userId], c))?.prefs;
+  return { doc: prefs?.design ?? defaultDesign, version: 0 };
+}
+export async function newRender(p: Row, kind: 'full' | 'preview', c?: Tx) {
+  const { doc } = await designFor(p.id, p.user_id, c);
+  return insert('renders', { project_id: p.id, cover_id: p.cover_id, kind, spec: doc }, c);
+}
+/** Called when a pipeline job has failed for good. */
+export async function onJobFailed(job: Row, error: string) {
+  if (job.payload.coverId) await q(`UPDATE covers SET status='failed', error=$2 WHERE id=$1 AND status<>'ready'`, [job.payload.coverId, error]);
+  if (job.payload.renderId) await q(`UPDATE renders SET status='failed', error=$2 WHERE id=$1`, [job.payload.renderId, error]);
+  if (job.payload.publicationId) await q(`UPDATE publications SET status='failed', error=$2 WHERE id=$1 AND remote_id IS NULL`, [job.payload.publicationId, error]);
+  if (job.project_id && !PIPELINE.includes(job.type)) await notify(job.user_id, 'task_failed', `${{ cloud: 'Cloud copy', publish: 'Publishing', preview: 'Preview', describe: 'Lyrics transcription', vocal_check: 'Vocal check' }[job.type as string] ?? 'Task'} failed`, error, job.project_id);
+}
+/** Failed work starts again from the stage that failed. Anything already finished is kept. */
+export async function retry(p: Row) {
+  const cv = p.cover_id ? await one('SELECT * FROM covers WHERE id=$1', [p.cover_id]) : undefined;
+  if (cv?.status === 'failed') {
+    const t = await one(`SELECT status FROM ace_tasks WHERE purpose='cover' AND ref_id=$1 ORDER BY created_at DESC LIMIT 1`, [cv.id]);
+    if (t?.status === 'failed') await tx((c) => newCover(p, cv.prompt_id, c)); else await update('covers', cv.id, { status: 'queued', error: null });
+  }
+  await q(`UPDATE renders SET status='superseded' WHERE project_id=$1 AND status='failed'`, [p.id]);
+  await advance(p.id, { clear: true });
+}

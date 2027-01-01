@@ -1,0 +1,31 @@
+/** Test-only stand-ins for the song catalogues, Google (sign-in, Drive, YouTube) and an S3 bucket. */
+import { createServer, type IncomingMessage } from 'node:http';
+import { createHash } from 'node:crypto';
+export interface FakeServices { url: string; close(): void; drive: Map<string, any>; videos: any[]; s3: Map<string, Buffer>; driveDown: number; catalogue: (term: string) => any[]; cut: number }
+export async function fakeServices(): Promise<FakeServices> {
+  const f: FakeServices = { url: '', close: () => srv.close(), drive: new Map(), videos: [], s3: new Map(), driveDown: 0, cut: 0, catalogue: (t) => [{ trackId: 1, trackName: t.replace(/ Test Artist$/, ''), artistName: 'Test Artist', collectionName: 'Album', releaseDate: '2001-01-01', trackTimeMillis: 50_000, primaryGenreName: 'Pop', trackViewUrl: 'https://music.apple.com/x' }] };
+  const body = async (r: IncomingMessage) => { const c: Buffer[] = []; for await (const x of r) c.push(x as Buffer); return Buffer.concat(c); }; let n = 0; const sessions = new Map<string, any>();
+  const srv = createServer(async (req, res) => {
+    const u = new URL(req.url!, 'http://x'), p = u.pathname, data = await body(req), json = (o: unknown, c = 200, h = {}) => { res.writeHead(c, { 'content-type': 'application/json', ...h }); res.end(JSON.stringify(o)); };
+    if (p === '/itunes.apple.com/search') return json({ results: f.catalogue(u.searchParams.get('term')!) }); if (p.startsWith('/musicbrainz.org')) return json({ recordings: [] });
+    if (p === '/www.youtube.com/oembed') return json({ title: 'Test Artist - Linked Song (Official Video)', author_name: 'Test Artist', thumbnail_url: 'https://i.ytimg.com/x.jpg' });
+    if (p === '/oauth2.googleapis.com/token') return json({ access_token: 'g-token', refresh_token: 'g-refresh', expires_in: 3600 }); if (p === '/openidconnect.googleapis.com/v1/userinfo') return json({ sub: '1', email: 'studio@example.com', email_verified: true, name: 'Studio' });
+    if (p.startsWith('/www.googleapis.com/')) {
+      if (req.headers.authorization !== 'Bearer g-token' && !p.includes('/session/')) return json({ error: { message: 'bad token' } }, 401); const q = p.slice('/www.googleapis.com'.length), shape = (x: any) => ({ id: x.id, size: String(x.data?.length ?? 0), headRevisionId: x.rev, webViewLink: `https://drive.google.com/file/d/${x.id}`, trashed: false });
+      if (q === '/drive/v3/about') return json({ storageQuota: { usage: '1000', limit: '15000000000' } });
+      if (q === '/drive/v3/files' && req.method === 'GET') { const m = u.searchParams.get('q')!.match(/name='(.*?)' and '(.*?)' in parents/)!; return json({ files: [...f.drive.values()].filter((x) => x.folder && x.name === m[1] && x.parent === m[2]).map((x) => ({ id: x.id })) }); }
+      if (q === '/drive/v3/files' && req.method === 'POST') { const b = JSON.parse(data.toString()), id = `d${++n}`; f.drive.set(id, { id, name: b.name, parent: b.parents[0], folder: true }); return json({ id }); }
+      if (q.startsWith('/drive/v3/files/')) { const x = f.drive.get(q.split('/').pop()!); return x ? json(shape(x)) : json({ error: {} }, 404); }
+      if (q.startsWith('/upload/drive/v3/files')) { if (f.driveDown-- > 0) return json({ error: { message: 'backend error' } }, 503); const prev = q.split('/')[5], b = JSON.parse(data.toString()), id = prev ?? `d${++n}`; sessions.set(id, { kind: 'drive', ...b }); return json({}, 200, { location: `https://www.googleapis.com/session/${id}` }); }
+      if (q.startsWith('/upload/youtube/v3/videos')) { const id = `y${++n}`; sessions.set(id, { kind: 'yt', meta: JSON.parse(data.toString()), total: Number(req.headers['x-upload-content-length']), got: 0 }); return json({}, 200, { location: `https://www.googleapis.com/session/${id}` }); }
+      if (q.startsWith('/upload/youtube/v3/thumbnails')) return json({});
+      const s = sessions.get(q.split('/').pop()!)!, id = q.split('/').pop()!;
+      if (s.kind === 'drive') { const x = { ...f.drive.get(id), id, ...(s.name ? { name: s.name, parent: s.parents[0] } : {}), data, rev: `r${++n}` }; f.drive.set(id, x); return json({ id }); }
+      if (data.length) s.got += data.length; if (f.cut > 0 && data.length) { f.cut--; return req.socket.destroy(); } // the bytes arrived but the reply was lost
+      if (s.got >= s.total) { s.done ??= (f.videos.push({ id, ...s.meta, bytes: s.got }), { id, status: { privacyStatus: s.meta.status.privacyStatus } }); return json(s.done); } res.writeHead(308, s.got ? { range: `bytes=0-${s.got - 1}` } : {}); return res.end();
+    }
+    if (p.startsWith('/bucket')) { const k = decodeURIComponent(p.slice(8)); if (req.method === 'PUT') { f.s3.set(k, data); res.writeHead(200, { etag: '"e"' }); return res.end(); } if (!k) { res.writeHead(200); return res.end(); } const o = f.s3.get(k); res.writeHead(o ? 200 : 404, o ? { 'content-length': o.length, etag: `"${createHash('md5').update(o).digest('hex')}"` } : {}); return res.end(); }
+    json({ error: `no stand-in for ${req.url}` }, 501);
+  });
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r)); f.url = `http://127.0.0.1:${(srv.address() as any).port}`; return f;
+}
