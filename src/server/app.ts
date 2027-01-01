@@ -1,4 +1,4 @@
-import Fastify, { type FastifyInstance, type FastifyReply } from 'fastify';
+import Fastify, { LogController, type FastifyInstance, type FastifyReply } from 'fastify';
 import multipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
 import { existsSync } from 'node:fs';
@@ -19,7 +19,7 @@ const CSP = "default-src 'self'; img-src 'self' data: blob: https:; media-src 's
 
 export async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify({
-    trustProxy: env.trustProxy, bodyLimit: 3 * 1024 * 1024, disableRequestLogging: true, forceCloseConnections: true, routerOptions: { maxParamLength: 400 },
+    trustProxy: env.trustProxy, bodyLimit: 3 * 1024 * 1024, logController: new LogController({ disableRequestLogging: true }), forceCloseConnections: true, routerOptions: { maxParamLength: 400 },
     logger: { level: env.test ? 'error' : 'info', redact: ['req.headers.cookie', 'req.headers.authorization', 'res.headers["set-cookie"]'] },
   });
   await app.register(multipart, { limits: { fileSize: env.maxUploadBytes, files: 20, fields: 20 } });

@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { env } from '../env.ts';
 import { insert, one, q, TextArray, tx, update } from '../db.ts';
 import { audit, emit, seal, UserError } from '../util.ts';
-import { withTemp } from '../services/storage.ts';
+import { storageTrouble, withTemp } from '../services/storage.ts';
 import { openRecordings, parseVideoTitle, resolveUrl, search, similar, STREAMING } from '../services/discovery.ts';
 import { fromFile, fromLines, type BulkRow } from '../services/bulk.ts';
 import { aceAccount, checkKey, recentTasks } from '../services/ace.ts';
@@ -30,7 +30,7 @@ export function studioRoutes(app: FastifyInstance) {
   // ---- what is set up. Never returns a secret. ----
   app.get('/api/status', async (r) => {
     const acc = await aceAccount(r.user.id), s = await one(`SELECT hint, updated_at FROM user_secrets WHERE user_id=$1 AND name='ace'`, [r.user.id]), w = await one(`SELECT count(*)::int n FROM workers WHERE seen_at>now()-interval '90 seconds'`);
-    return { paidApis: env.paidApis, mcpUrl: MCP_URL, claudeConnected: !!(await one(`SELECT 1 FROM app_grants g JOIN app_tokens t ON t.grant_id=g.id WHERE g.user_id=$1 AND t.kind='refresh' AND t.expires_at>now() LIMIT 1`, [r.user.id])), ace: { ready: !!acc, own: !!acc?.own, hint: s?.hint ?? null }, claude: !!env.anthropicKey, spotify: !!env.spotify.id, email: !!env.smtpUrl, worker: !!w!.n, providers: Object.fromEntries(Object.keys(PROVIDER_NAME).map((p) => [p, { name: PROVIDER_NAME[p], ready: configured(p) }])), prices: ACE_PRICES, styles: STYLES.map((x) => x.name), rights: RIGHTS_BASIS, maxUploadBytes: env.maxUploadBytes, mediaStorage: env.s3.bucket ? 's3' : 'disk' };
+    return { paidApis: env.paidApis, mcpUrl: MCP_URL, claudeConnected: !!(await one(`SELECT 1 FROM app_grants g JOIN app_tokens t ON t.grant_id=g.id WHERE g.user_id=$1 AND t.kind='refresh' AND t.expires_at>now() LIMIT 1`, [r.user.id])), ace: { ready: !!acc, own: !!acc?.own, hint: s?.hint ?? null }, claude: !!env.anthropicKey, spotify: !!env.spotify.id, email: !!env.smtpUrl, worker: !!w!.n, storage: await storageTrouble(), providers: Object.fromEntries(Object.keys(PROVIDER_NAME).map((p) => [p, { name: PROVIDER_NAME[p], ready: configured(p) }])), prices: ACE_PRICES, styles: STYLES.map((x) => x.name), rights: RIGHTS_BASIS, maxUploadBytes: env.maxUploadBytes, mediaStorage: env.s3.bucket ? 's3' : 'disk' };
   });
   app.put('/api/secrets/ace', async (r) => {
     limit(`ace:${r.user.id}`, 10, 600); if (!env.paidApis) throw new UserError('Pay-per-use keys are switched off on this server (PAID_APIS=off).', 403); const { key } = z.object({ key: z.string().trim().min(8, 'That key looks too short.').max(300) }).parse(r.body);
@@ -48,7 +48,7 @@ export function studioRoutes(app: FastifyInstance) {
     const u = r.user.id, by = Object.fromEntries((await q('SELECT status, count(*)::int n FROM projects WHERE user_id=$1 AND NOT archived GROUP BY status', [u])).map((x) => [x.status, x.n]));
     const st = (await one(`SELECT (SELECT coalesce(sum(duration_sec),0)::real FROM covers c JOIN projects p ON p.id=c.project_id WHERE p.user_id=$1 AND c.status='ready') audio_sec, (SELECT count(*)::int FROM covers c JOIN projects p ON p.id=c.project_id WHERE p.user_id=$1 AND c.status='ready') covers, (SELECT count(*)::int FROM renders d JOIN projects p ON p.id=d.project_id WHERE p.user_id=$1 AND d.status='done' AND d.kind='full') videos, (SELECT coalesce(sum(bytes),0)::bigint FROM assets WHERE user_id=$1) bytes, (SELECT coalesce(sum(cost_usd),0)::real FROM usage_events WHERE user_id=$1 AND created_at>=date_trunc('month',now())) month_cost`, [u]))!;
     const queue = await q(`SELECT j.id,j.type,j.status,j.progress,j.message,j.project_id,p.name,p.status AS project_status,p.paused FROM jobs j JOIN projects p ON p.id=j.project_id WHERE j.user_id=$1 AND j.status IN ('queued','running') ORDER BY j.status DESC, p.priority DESC, p.position LIMIT 12`, [u]);
-    return { byStatus: by, total: Object.values(by).reduce((a: number, b: any) => a + b, 0), audioSec: st.audio_sec, covers: st.covers, videos: st.videos, storageBytes: Number(st.bytes), monthCost: st.month_cost, queue, queued: (await one(`SELECT count(*)::int n FROM jobs WHERE user_id=$1 AND status IN ('queued','running')`, [u]))!.n };
+    return { byStatus: by, total: Object.values(by).reduce((a: number, b: any) => a + b, 0), audioSec: st.audio_sec, covers: st.covers, videos: st.videos, storageBytes: Number(st.bytes), monthCost: st.month_cost, queue, queued: (await one(`SELECT count(*)::int n FROM jobs WHERE user_id=$1 AND project_id IS NOT NULL AND status IN ('queued','running')`, [u]))!.n };
   });
   app.get('/api/usage', async (r) => {
     const u = r.user.id; return {

@@ -70,7 +70,7 @@ export function tell(m: Message, away = true) { for (const f of ears) f(m); if (
 // ---- songs. `songs` holds what was last saved; nobody changes these objects, they are replaced. ----
 const songs = new Map<string, Song>(); let lists = structuredClone(EMPTY);
 export const allSongs = () => [...songs.values()], getSong = (id: string) => songs.get(id), getLists = () => lists;
-export const missing = () => new ApiError('Project not found.', 404, 'not_found');
+export const missing = () => new ApiError('Song not found.', 404, 'not_found');
 /** Reads the newest state, changes it and saves it as one step. Returning false leaves it as it was. */
 export async function edit(id: string, fn: (s: Song) => void | false): Promise<Song> {
   return alone(`song/${id}`, async () => { const s = await read<Song>('songs', id); if (!s) throw missing(); const before = JSON.stringify(textOf(s)); if (fn(s) === false) return s; if (JSON.stringify(textOf(s)) !== before) s.changed = Math.max(Date.now(), (s.changed ?? 0) + 1); await write('songs', s); songs.set(id, s); tell({ t: 'project', id }); return s; });

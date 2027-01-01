@@ -25,7 +25,8 @@ async function mediaFor(userId: string, d: Design, dir: string) {
   const get = async (id: string | null) => (id ? one('SELECT * FROM assets WHERE id=$1 AND user_id=$2', [id, userId]) : undefined);
   const bg = ['image', 'video'].includes(d.background.kind) ? await get(d.background.assetId) : undefined, logo = await get(d.brand.logoAssetId);
   if (['image', 'video'].includes(d.background.kind) && !bg) throw new FatalError('The background file for this video is missing. Choose another background.');
-  return { background: bg && (await toLocal(bg, dir)), backgroundDuration: bg?.duration_sec ?? undefined, logo: logo && (await toLocal(logo, dir)) };
+  const background = bg && (await toLocal(bg, dir));
+  return { background, backgroundDuration: bg?.duration_sec ?? undefined, backgroundMatrix: background && d.background.kind === 'video' ? (await probe(background)).matrix : undefined, logo: logo && (await toLocal(logo, dir)) };
 }
 
 /** Draws in parallel 15-second segments. Finished segments stay on disk, so an interrupted render continues where it stopped. */
@@ -69,7 +70,7 @@ export const cleanRender = (id: string) => rm(join(env.dataDir, 'work', id), { r
 export async function thumbnail(userId: string, show: Show, out: string, dir: string) {
   loadFonts(); await mkdir(dir, { recursive: true });
   const full = frameSize(show.design.aspect, '720p'), media = await mediaFor(userId, show.design, dir); let bg = media.background;
-  if (bg && show.design.background.kind === 'video') { const still = join(dir, 'still.png'); await ffmpeg(['-loglevel', 'error', '-ss', String(Math.min(2, (media.backgroundDuration ?? 4) / 2)), '-i', bg, '-frames:v', '1', still]); bg = still; }
+  if (bg && show.design.background.kind === 'video') { const still = join(dir, 'still.png'); await ffmpeg(['-loglevel', 'error', '-ss', String(Math.min(2, (media.backgroundDuration ?? 4) / 2)), '-i', bg, '-vf', `scale=in_color_matrix=${media.backgroundMatrix}`, '-frames:v', '1', still]); bg = still; }
   const design: Design = { ...show.design, background: { ...show.design.background, kind: bg ? 'image' : show.design.background.kind }, intro: { ...show.design.intro, mode: 'card', seconds: 6 }, fades: { audioIn: 0, audioOut: 0, videoIn: 0, videoOut: 0 }, progressBar: false };
   const c = createCanvas(...full), r = new KaraokeRenderer({ ...show, design, lines: [] }, (a, b) => createCanvas(Math.max(1, a), Math.max(1, b)) as any, { background: bg && (await loadImage(bg)), logo: media.logo && (await loadImage(media.logo)) }, full);
   r.draw(c.getContext('2d') as any, 3); await writeFile(out, await c.encode('jpeg', 90));

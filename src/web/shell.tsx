@@ -1,9 +1,10 @@
 /** The frame around every page: menu, notifications and, on phones, a dock. Both versions of the studio use it. */
-import { Suspense, useEffect, useRef, useState, type ComponentType } from 'react';
+import { useEffect, useRef, useState, type ComponentType } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { Bell, Sparkles } from 'lucide-react';
 import { ago, platform, post, refresh, useApi, useReachable } from './api.ts';
-import { Button, Note, Spinner } from './ui.tsx';
+import { fetchRest, Guard } from './page.tsx';
+import { Button, Note } from './ui.tsx';
 
 export type NavItem = [to: string, label: string, icon: typeof Bell];
 function Notices() {
@@ -19,13 +20,13 @@ const remember = { get: () => { try { return localStorage.getItem('assistant') =
 export function Shell({ phone, nav, dock, icon, Assistant }: { phone: boolean; nav: NavItem[][]; /** Five entries; the middle one is the main action. */ dock: NavItem[]; icon: string; Assistant?: ComponentType<{ onClose: () => void }> }) {
   const loc = useLocation(), helper = useApi('/api/status').data?.claude && Assistant, [open, setChat] = useState(() => !phone && remember.get()), inside = /^\/projects\/./.test(loc.pathname), reachable = useReachable(), flip = (v: boolean) => { setChat(v); if (!phone) remember.set(v); };
   const chat = open && helper; // the built-in assistant needs a Claude API key
-  useEffect(() => { window.scrollTo(0, 0); if (phone) setChat(false); }, [loc.pathname]); // eslint-disable-line
+  useEffect(fetchRest, []); useEffect(() => { window.scrollTo(0, 0); if (phone) setChat(false); }, [loc.pathname]); // eslint-disable-line
   return <div className={phone ? `phone ${inside ? 'inside' : ''}` : `shell ${chat ? 'with-chat' : ''}`}>
     {phone ? !inside && <div className="phone-top"><Link to="/" className="brand"><img src={icon} width={26} height={26} alt="" />Cover Studio</Link><div className="row">{helper && <Button kind="quiet" icon={<Sparkles size={19} />} aria-label="Assistant" onClick={() => flip(true)} />}<Notices /></div></div>
       : <aside className="side"><a className="skip" href="#main" onClick={(e) => { e.preventDefault(); document.getElementById('main')?.focus(); }}>Skip to content</a><Link to="/" className="brand"><img src={icon} width={30} height={30} alt="" />Cover Studio</Link><nav aria-label="Main">{nav.map((g, i) => <div key={i}>{g.map(([to, l, I]) => <NavLink key={to} to={to} end={to === '/'}><I size={18} />{l}</NavLink>)}</div>)}</nav></aside>}
-    <div className="main-col" key="page">{!phone && <div className="topbar">{helper && <Button kind={chat ? 'plain' : 'quiet'} icon={<Sparkles size={17} />} aria-pressed={!!chat} onClick={() => flip(!chat)}>Assistant</Button>}<Notices /></div>}<main id="main" key="main" tabIndex={-1}>{!reachable && <Note kind="warn">The studio cannot be reached right now. Keep this page open: it goes on by itself when the connection is back.</Note>}<Suspense fallback={<Spinner />}><Outlet /></Suspense></main></div>
+    <div className="main-col" key="page">{!phone && <div className="topbar">{helper && <Button kind={chat ? 'plain' : 'quiet'} icon={<Sparkles size={17} />} aria-pressed={!!chat} onClick={() => flip(!chat)}>Assistant</Button>}<Notices /></div>}<main id="main" key="main" tabIndex={-1}>{!reachable && <Note kind="warn">The studio cannot be reached right now. Keep this page open: it goes on by itself when the connection is back.</Note>}<Guard key={loc.pathname}><Outlet /></Guard></main></div>
     {phone && <nav className="dock" aria-label="Main">{dock.map(([to, l, I], i) => i === 2 ? <NavLink key={to} to={to} className="dock-main" aria-label={l}><I size={26} /></NavLink> : <NavLink key={to} to={to} end={to === '/'}><I size={21} />{l}</NavLink>)}</nav>}
-    {chat && Assistant && <Suspense fallback={null}><Assistant onClose={() => flip(false)} /></Suspense>}</div>;
+    {chat && Assistant && <Assistant onClose={() => flip(false)} />}</div>;
 }
 /** What does not fit in the dock. */
 export const More = ({ nav, dock }: { nav: NavItem[][]; dock: NavItem[] }) => <><h1>More</h1><div className="more panel">{nav.flat().filter(([to]) => !dock.some((d) => d[0] === to)).map(([to, l, I]) => <Link key={to} to={to}><I size={20} />{l}</Link>)}</div></>;

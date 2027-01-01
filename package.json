@@ -18,6 +18,8 @@
     "migrate": "node --import tsx src/server/migrate.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:web": "node --import tsx tests/live/web.mts",
+    "test:artifact": "node --import tsx tests/live/artifact.mts",
     "test:agents": "node --import tsx tests/live/agents.mts"
   },
   "dependencies": {

@@ -1,9 +1,9 @@
 /** Test-only stand-ins for the song catalogues, Google (sign-in, Drive, YouTube) and an S3 bucket. */
 import { createServer, type IncomingMessage } from 'node:http';
 import { createHash } from 'node:crypto';
-export interface FakeServices { url: string; close(): void; drive: Map<string, any>; videos: any[]; s3: Map<string, Buffer>; files: Map<string, [Buffer, string]>; driveDown: number; catalogue: (term: string) => any[]; cut: number }
+export interface FakeServices { url: string; close(): void; drive: Map<string, any>; videos: any[]; s3: Map<string, Buffer>; files: Map<string, [Buffer, string]>; driveDown: number; /** How many of the next calls to the bucket fail. */ s3Down: number; catalogue: (term: string) => any[]; cut: number }
 export async function fakeServices(): Promise<FakeServices> {
-  const f: FakeServices = { url: '', close: () => srv.close(), drive: new Map(), videos: [], s3: new Map(), files: new Map(), driveDown: 0, cut: 0, catalogue: (t) => [{ trackId: 1, trackName: t.replace(/ Test Artist$/, ''), artistName: 'Test Artist', collectionName: 'Album', releaseDate: '2001-01-01', trackTimeMillis: 50_000, primaryGenreName: 'Pop', trackViewUrl: 'https://music.apple.com/x' }] };
+  const f: FakeServices = { url: '', close: () => srv.close(), drive: new Map(), videos: [], s3: new Map(), files: new Map(), driveDown: 0, s3Down: 0, cut: 0, catalogue: (t) => [{ trackId: 1, trackName: t.replace(/ Test Artist$/, ''), artistName: 'Test Artist', collectionName: 'Album', releaseDate: '2001-01-01', trackTimeMillis: 50_000, primaryGenreName: 'Pop', trackViewUrl: 'https://music.apple.com/x' }] };
   const body = async (r: IncomingMessage) => { const c: Buffer[] = []; for await (const x of r) c.push(x as Buffer); return Buffer.concat(c); }; let n = 0; const sessions = new Map<string, any>();
   const srv = createServer(async (req, res) => {
     const u = new URL(req.url!, 'http://x'), p = u.pathname, data = await body(req), json = (o: unknown, c = 200, h = {}) => { res.writeHead(c, { 'content-type': 'application/json', ...h }); res.end(JSON.stringify(o)); };
@@ -25,7 +25,12 @@ export async function fakeServices(): Promise<FakeServices> {
       if (data.length) s.got += data.length; if (f.cut > 0 && data.length) { f.cut--; return req.socket.destroy(); } // the bytes arrived but the reply was lost
       if (s.got >= s.total) { s.done ??= (f.videos.push({ id, ...s.meta, bytes: s.got }), { id, status: { privacyStatus: s.meta.status.privacyStatus } }); return json(s.done); } res.writeHead(308, s.got ? { range: `bytes=0-${s.got - 1}` } : {}); return res.end();
     }
-    if (p.startsWith('/bucket')) { const k = decodeURIComponent(p.slice(8)); if (req.method === 'PUT') { f.s3.set(k, data); res.writeHead(200, { etag: '"e"' }); return res.end(); } if (!k) { res.writeHead(200); return res.end(); } const o = f.s3.get(k); res.writeHead(o ? 200 : 404, o ? { 'content-length': o.length, etag: `"${createHash('md5').update(o).digest('hex')}"` } : {}); return res.end(); }
+    if (p.startsWith('/bucket')) {
+      const k = decodeURIComponent(p.slice(8)), o = f.s3.get(k), m = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range ?? ''), part = o && m ? o.subarray(+m[1], +m[2] + 1) : o; if (k && f.s3Down > 0) { f.s3Down--; res.writeHead(503); return res.end(); }
+      if (req.method === 'PUT') { f.s3.set(k, data); res.writeHead(200, { etag: '"e"' }); return res.end(); } if (req.method === 'DELETE') { f.s3.delete(k); res.writeHead(204); return res.end(); } if (!k) { res.writeHead(200); return res.end(); }
+      if (!o) { res.writeHead(404, { 'content-type': 'application/xml' }); return res.end(req.method === 'HEAD' ? undefined : '<?xml version="1.0"?><Error><Code>NoSuchKey</Code><Message>The specified key does not exist.</Message></Error>'); }
+      res.writeHead(m ? 206 : 200, { 'content-length': part!.length, etag: `"${createHash('md5').update(o).digest('hex')}"`, ...(m ? { 'content-range': `bytes ${m[1]}-${m[2]}/${o.length}` } : {}) }); return res.end(req.method === 'HEAD' ? undefined : part);
+    }
     json({ error: `no stand-in for ${req.url}` }, 501);
   });
   await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r)); f.url = `http://127.0.0.1:${(srv.address() as any).port}`; return f;

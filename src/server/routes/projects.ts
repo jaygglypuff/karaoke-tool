@@ -7,12 +7,12 @@ import { z } from 'zod';
 import yazl from 'yazl';
 import { insert, one, q, TextArray, tx, update, type Row } from '../db.ts';
 import { audit, emit, safeName, UserError } from '../util.ts';
-import { getAsset, openRead, removeObject, saveAsset, toLocal, withTemp } from '../services/storage.ts';
+import { getAsset, openRead, saveAsset, toLocal, withTemp } from '../services/storage.ts';
 import { probe } from '../services/media.ts';
 import { attachSource, projectFiles } from '../jobs/handlers.ts';
 import { importFile } from './mcp.ts';
 import { advance, approveCover, designFor, importCovers, newCover, newRender, releaseCover, retry, startCover } from '../jobs/pipeline.ts';
-import { enqueue } from '../jobs/queue.ts';
+import { discard, dropAssets, enqueue } from '../jobs/queue.ts';
 import { aceAccount } from '../services/ace.ts';
 import { DesignSchema, LinesSchema, RightsSchema, SettingsSchema } from '../../shared/schema.ts';
 import { parseLyrics, timingProblems, toLrc, toSrt } from '../../shared/lyrics.ts';
@@ -48,6 +48,12 @@ async function files(r: FastifyRequest, fn: (file: string, name: string, fields:
   if (!n) throw new UserError('Choose a file first.');
 }
 
+/** Deletes a song for good, with its files. The lock keeps a worker from adding one meanwhile. */
+const forget = (p: Row) => tx(async (t) => {
+  await q('SELECT 1 FROM projects WHERE id=$1 FOR UPDATE', [p.id], t); await discard(await q('SELECT storage_key, user_id FROM assets WHERE project_id=$1', [p.id], t), t);
+  await q('DELETE FROM projects WHERE id=$1', [p.id], t); await q('DELETE FROM songs WHERE id=$1', [p.song_id], t);
+});
+
 export function projectRoutes(app: FastifyInstance) {
   app.get('/api/projects', async (r) => {
     const f = z.object({ q: z.string().max(200).default(''), status: z.string().optional(), batch: Id.optional(), tag: z.string().max(40).optional(), favorite: z.enum(['1']).optional(), archived: z.enum(['1']).optional(), sort: z.enum(['updated', 'created', 'name', 'queue']).default('updated'), limit: z.coerce.number().int().min(1).max(500).default(100), offset: z.coerce.number().int().min(0).default(0) }).parse(r.query);
@@ -77,8 +83,7 @@ export function projectRoutes(app: FastifyInstance) {
     await update('projects', p.id, { ...v, ...(tags ? { tags: new TextArray([...new Set(tags)]) } : {}), ...(settings ? { settings: { ...p.settings, ...settings } } : {}), updated_at: new Date() }); await advance(p.id); return { ok: true };
   });
   app.delete('/api/projects/:id', async (r) => {
-    const p = await mine(r), a = await q('SELECT storage_key FROM assets WHERE project_id=$1', [p.id]); await q('DELETE FROM projects WHERE id=$1', [p.id]); await q('DELETE FROM songs WHERE id=$1', [p.song_id]);
-    for (const x of a) await removeObject(x.storage_key).catch((e) => r.log.warn(e)); await audit(r.user.id, 'project.deleted', p.id, { name: p.name }); await emit(r.user.id, 'project', p.id); return { ok: true };
+    const p = await mine(r); await forget(p); await audit(r.user.id, 'project.deleted', p.id, { name: p.name }); await emit(r.user.id, 'project', p.id); return { ok: true };
   });
   app.post('/api/projects/:id/duplicate', async (r) => {
     const p = await mine(r), s = (await one('SELECT * FROM songs WHERE id=$1', [p.song_id]))!;
@@ -107,7 +112,7 @@ export function projectRoutes(app: FastifyInstance) {
         case 'archive': await update('projects', p.id, { archived: true, paused: p.status !== 'completed' }); break;
         case 'approve': if (p.status !== 'awaiting_review') continue; await approveCover(p.cover_id, r.user.email); break;
         case 'render': if (p.status !== 'ready_to_render') continue; { const rn = await newRender(p, 'full'); await enqueue({ type: 'render', userId: p.user_id, projectId: p.id, payload: { renderId: rn.id } }); } break;
-        case 'delete': { const a = await q('SELECT storage_key FROM assets WHERE project_id=$1', [p.id]); await q('DELETE FROM projects WHERE id=$1', [p.id]); await q('DELETE FROM songs WHERE id=$1', [p.song_id]); for (const x of a) await removeObject(x.storage_key).catch(() => {}); break; }
+        case 'delete': await forget(p); break;
       }
       n++; if (b.action !== 'delete') await advance(p.id);
     }
@@ -216,7 +221,7 @@ export function projectRoutes(app: FastifyInstance) {
     }, 10); return out;
   });
   app.get('/api/assets', async (r) => { const f = z.object({ kind: z.string().max(100), q: z.string().max(200).default(''), limit: z.coerce.number().int().min(1).max(200).default(100) }).parse(r.query); return q(`SELECT a.id,a.kind,a.filename,a.mime,a.bytes,a.duration_sec,a.meta,a.created_at,a.project_id,p.name AS project FROM assets a LEFT JOIN projects p ON p.id=a.project_id WHERE a.user_id=$1 AND a.kind=ANY($2) AND a.filename ILIKE $3 ORDER BY a.created_at DESC LIMIT ${f.limit}`, [r.user.id, f.kind.split(','), `%${f.q.replace(/[\\%_]/g, '\\$&')}%`]); });
-  app.delete('/api/assets/:id', async (r) => { const a = await getAsset(r.user.id, Id.parse((r.params as any).id)); if (!['background', 'logo'].includes(a.kind)) throw new UserError('Delete the project to remove its audio and video.'); await q('DELETE FROM assets WHERE id=$1', [a.id]); await removeObject(a.storage_key); return { ok: true }; });
+  app.delete('/api/assets/:id', async (r) => { const a = await getAsset(r.user.id, Id.parse((r.params as any).id)); if (!['background', 'logo'].includes(a.kind)) throw new UserError('Delete the project to remove its audio and video.'); await dropAssets('id=$1', [a.id]); return { ok: true }; });
   app.get('/api/assets/:id/file', async (r, rep) => {
     const a = await getAsset(r.user.id, Id.parse((r.params as any).id)), size = Number(a.bytes), m = r.headers.range?.match(/^bytes=(\d*)-(\d*)$/); rep.header('accept-ranges', 'bytes').header('cache-control', 'private, max-age=86400, immutable').header('etag', `"${a.sha256}"`).type(a.mime).header('x-content-type-options', 'nosniff');
     if ((r.query as any).download !== undefined) rep.header('content-disposition', disposition(a.filename));

@@ -2,7 +2,7 @@
 import { ALL_FORMATS, AudioSample, AudioSampleSource, BlobSource, canEncodeAudio, canEncodeVideo, CanvasSink, CanvasSource, Input, Mp4OutputFormat, Output, Quality, StreamTarget, WebMOutputFormat } from 'mediabunny';
 import { frameSize, timeline, type Design } from '../shared/design.ts';
 import { KaraokeRenderer, type Show } from '../shared/karaoke.ts';
-import { Final } from './engine.ts';
+import { Final, Unreachable } from './engine.ts';
 
 export interface Face { family: string; url: string; weight: string; range: string }
 export interface VideoDone { file: Blob; mime: string; duration: number; thumbnail: Blob | null }
@@ -26,14 +26,14 @@ async function loop(file: Blob, w: number, h: number, begin: number, fps: number
   return { next: sink.canvasesAtTimestamps(times()), still: async () => (await sink.getCanvas(first + Math.min(2, long / 2)))?.canvas };
 }
 async function produce({ show, ch, background, logo, preview, faces }: Order, onProgress: (p: number) => void): Promise<VideoDone> {
-  const fonts = (self as unknown as { fonts: FontFaceSet }).fonts; await Promise.all(faces.map((f) => { const x = new FontFace(f.family, `url("${f.url}")`, { weight: f.weight, unicodeRange: f.range }); fonts.add(x); return x.load(); }));
+  const fonts = (self as unknown as { fonts: FontFaceSet }).fonts; await Promise.all(faces.map((f) => { const x = new FontFace(f.family, `url("${f.url}")`, { weight: f.weight, unicodeRange: f.range }); fonts.add(x); return x.load(); })).catch(() => { throw new Unreachable(); });
   const d = show.design, full = frameSize(d.aspect, d.resolution), k = preview ? 480 / Math.min(...full) : 1, [w, h]: [number, number] = preview ? [even(full[0] * k), even(full[1] * k)] : full, tl = timeline(d, show.duration), sung = show.lines.find((l) => l.start !== null)?.start ?? 0;
   const begin = preview ? Math.max(0, tl.songStart + sung - 3) : 0, length = preview ? Math.min(25, tl.total - begin) : tl.total, frames = Math.round(length * d.fps), moving = background && d.background.kind === 'video' ? await loop(background, w, h, begin, d.fps, frames) : null;
   const media: { background?: any; logo?: any } = { background: background && !moving ? await createImageBitmap(background) : undefined, logo: logo ? await createImageBitmap(logo) : undefined };
 
   const bitrate = preview ? 1_200_000 : BITS[d.resolution], audioRate = preview ? 128_000 : 320_000, size = { width: w, height: h }, quality = new Quality({ bitrate }), h264 = await canEncodeVideo('avc', { ...size, quality }), vp9 = !h264 && (await canEncodeVideo('vp9', { ...size, quality }));
   if (!h264 && !vp9) throw new Final(`This browser cannot make a ${d.resolution} video. ${d.resolution === '720p' ? 'Open the page in a current version of Chrome, Edge or Safari.' : 'Choose a lower resolution, or open the page in Chrome or Edge on a computer.'}`);
-  const sound = { codec: h264 ? ('aac' as const) : ('opus' as const), quality: new Quality({ bitrate: audioRate }) }; if (h264 && !(await canEncodeAudio('aac', { numberOfChannels: ch.length, sampleRate: RATE, quality: sound.quality }))) (await import('@mediabunny/aac-encoder')).registerAacEncoder();
+  const sound = { codec: h264 ? ('aac' as const) : ('opus' as const), quality: new Quality({ bitrate: audioRate }) }; if (h264 && !(await canEncodeAudio('aac', { numberOfChannels: ch.length, sampleRate: RATE, quality: sound.quality }))) (await import('@mediabunny/aac-encoder').catch(() => { throw new Unreachable(); })).registerAacEncoder();
   const pages = new Pages(), mime = h264 ? 'video/mp4' : 'video/webm', out = new Output({ format: h264 ? new Mp4OutputFormat({ fastStart: 'reserve' }) : new WebMOutputFormat(), target: new StreamTarget(new WritableStream({ write: (c) => pages.write(c.position, c.data) }), { chunked: true, chunkSize: 4 << 20 }) });
   const canvas = new OffscreenCanvas(w, h), ctx = canvas.getContext('2d', { alpha: false })!, video = new CanvasSource(canvas, { codec: h264 ? 'avc' : 'vp9', quality, keyFrameInterval: 2 }), audio = new AudioSampleSource(sound);
   out.addVideoTrack(video, { frameRate: d.fps, maximumPacketCount: frames + 10 }); out.addAudioTrack(audio, { maximumPacketCount: Math.ceil((length * RATE) / 1024) * 2 + 50 }); out.setMetadataTags({ title: show.title }); await out.start();
@@ -55,4 +55,5 @@ async function thumbnail(show: Show, media: { background?: unknown; logo?: unkno
   const [w, h] = frameSize(show.design.aspect, '720p'), bg = still ?? media.background, design: Design = { ...show.design, background: { ...show.design.background, kind: bg ? 'image' : show.design.background.kind }, intro: { ...show.design.intro, mode: 'card', seconds: 6 }, fades: { audioIn: 0, audioOut: 0, videoIn: 0, videoOut: 0 }, progressBar: false };
   const c = new OffscreenCanvas(w, h); new KaraokeRenderer({ ...show, design, lines: [] }, make, { ...media, background: bg } as never, [w, h]).draw(c.getContext('2d') as never, 3); return c.convertToBlob({ type: 'image/jpeg', quality: 0.9 });
 }
-self.onmessage = async (e: MessageEvent<Order>) => { try { self.postMessage({ done: await produce(e.data, (progress) => self.postMessage({ progress })) }); } catch (x) { self.postMessage({ error: (x as Error)?.message || 'The video could not be made.', final: x instanceof Final }); } };
+self.postMessage({ here: true });
+self.onmessage = async (e: MessageEvent<Order>) => { try { self.postMessage({ done: await produce(e.data, (progress) => self.postMessage({ progress })) }); } catch (x) { self.postMessage({ error: (x as Error)?.message || 'The video could not be made.', final: x instanceof Final, lost: x instanceof Unreachable }); } };

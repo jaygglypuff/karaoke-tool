@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { env } from '../env.ts';
 import { insert, one, q, update, type Row } from '../db.ts';
 import { FatalError, notify, safeName, usage } from '../util.ts';
+import { dropAssets } from './queue.ts';
 import { extOf, fetchTo, hashFile, removeObject, saveAsset, toLocal, withTemp } from '../services/storage.ts';
 import { decode, ffmpeg, identifyAudio, loudness, probe, qualityCheck } from '../services/media.ts';
 import { analyze } from '../../shared/dsp.ts';
@@ -174,6 +175,8 @@ export const handlers: Record<string, Handler> = {
     await notify(p.user_id, 'upload_completed', `Saved to ${conn.label} · ${p.name}`, `${files.length} file${files.length === 1 ? '' : 's'} confirmed.`, p.id);
   },
 
+  /** Files that nothing points to any more. */
+  async clean(c) { for (const k of c.job.payload.keys) await removeObject(k); },
   async publish(c) {
     const pub = (await one('SELECT * FROM publications WHERE id=$1', [c.job.payload.publicationId]))!; if (pub.remote_id) return;
     const conn = await one('SELECT * FROM connections WHERE id=$1', [pub.connection_id]), rn = await one(`SELECT * FROM renders WHERE id=$1 AND status='done'`, [pub.render_id]);
@@ -216,11 +219,10 @@ async function importCover(c: Ctx, p: Row, cv: Row) {
   });
   await dropUpload(cv);
 }
-const drop = async (rows: Row[]) => { for (const a of rows) await removeObject(a.storage_key).catch(() => {}); };
 /** A worker that died between storing a file and recording it leaves that file behind. */
-const dropLeftovers = async (p: Row, cv: Row) => drop(await q(`DELETE FROM assets WHERE project_id=$1 AND kind='instrumental' AND meta->>'coverId'=$2 RETURNING storage_key`, [p.id, cv.id]));
+const dropLeftovers = async (p: Row, cv: Row) => dropAssets(`project_id=$1 AND kind='instrumental' AND meta->>'coverId'=$2`, [p.id, cv.id]);
 /** The file as it was handed in is not needed once the version is stored. */
-const dropUpload = async (cv: Row) => { if (cv.import?.assetId) await drop(await q(`DELETE FROM assets WHERE id=$1 AND kind='import' RETURNING storage_key`, [cv.import.assetId])); };
+const dropUpload = async (cv: Row) => { if (cv.import?.assetId) await dropAssets(`id=$1 AND kind='import'`, [cv.import.assetId]); };
 
 /** Validates, stores and links a recording. Earlier covers stay as they are. */
 export async function attachSource(p: Row, file: string, name: string): Promise<Row> {

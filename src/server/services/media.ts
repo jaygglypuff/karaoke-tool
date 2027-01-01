@@ -26,7 +26,7 @@ export { ff as ffmpeg };
 /** Local files only: a crafted media file must not make FFmpeg open network addresses. */
 const SAFE = ['-protocol_whitelist', 'file,pipe,crypto,data'];
 
-export interface Probe { duration: number; format: string; codec: string; sampleRate: number; channels: number; bitRate: number; hasVideo: boolean; width?: number; height?: number }
+export interface Probe { duration: number; format: string; codec: string; sampleRate: number; channels: number; bitRate: number; hasVideo: boolean; width?: number; height?: number; /** The colour formula of the picture, in FFmpeg's words. A file that does not say gets the one that players assume. */ matrix: string }
 export async function probe(file: string): Promise<Probe> {
   let j: any;
   try { j = JSON.parse((await run('ffprobe', ['-v', 'error', ...SAFE, '-show_format', '-show_streams', '-of', 'json', file])).stdout.toString()); }
@@ -36,6 +36,7 @@ export async function probe(file: string): Promise<Probe> {
   return {
     duration: Number(j.format?.duration ?? a?.duration ?? 0), format: j.format?.format_name ?? '', codec: a?.codec_name ?? '', sampleRate: Number(a?.sample_rate ?? 0),
     channels: a?.channels ?? 0, bitRate: Number(j.format?.bit_rate ?? 0), hasVideo: !!v, width: v?.width, height: v?.height,
+    matrix: !v || (v.color_space && v.color_space !== 'unknown') ? 'auto' : Math.min(v.width, v.height) >= 720 ? 'bt709' : 'bt601',
   };
 }
 

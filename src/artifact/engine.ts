@@ -6,6 +6,8 @@ import type { Line, Qc, Report } from '../shared/types.ts';
 
 /** A problem that trying again cannot solve. Its message is meant for the user. */
 export class Final extends Error {}
+/** A part of this page could not be fetched. Nothing is wrong with the song: the step waits until the connection is back. */
+export class Unreachable extends Error { constructor() { super('A part of this page could not be loaded. Check your connection and try again.'); } }
 export interface AudioInfo { ext: string; mime: string; duration: number; codec: string; sampleRate: number; channels: number }
 export interface Studied { report: Report; peaks: number[]; features: Features }
 export interface VideoOrder { show: Show; audio: Blob; background: Blob | null; logo: Blob | null; preview: boolean; signal: AbortSignal; onProgress: (p: number) => void }

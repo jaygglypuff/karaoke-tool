@@ -2,19 +2,21 @@
 import { RATE } from '../shared/pcm.ts';
 import { grade } from '../shared/quality.ts';
 import type { measure } from '../shared/measure.ts';
-import { Final, type AudioInfo, type Engine, type Studied } from './engine.ts';
+import { Final, Unreachable, type AudioInfo, type Engine, type Studied } from './engine.ts';
 import type { Face, VideoDone } from './video.worker.ts';
 import type { AnalysisDone } from './analysis.worker.ts';
 
-const lib = () => import('mediabunny'); // loaded when the first file is added, not with the page
+const part = <T,>(p: Promise<T>) => p.catch(() => { throw new Unreachable(); });
+/** Reads and writes sound and video files. Too big to hold up the first screen. */
+export const lib = () => part(import('mediabunny'));
 const TYPES = 'Please choose an audio file: MP3, WAV, FLAC, M4A, OGG or AAC.', UNREADABLE = 'This browser cannot read that file. Save it as MP3 or WAV and add it again.', stopped = () => new Error('Stopped');
 
 /** Runs one task in its own worker and closes it afterwards, so that its memory is given back at once. */
 function task<T>(w: Worker, ask: unknown, give: Transferable[], signal: AbortSignal, onProgress?: (p: number) => void): Promise<T> {
   return new Promise<T>((ok, no) => {
     const end = () => { w.terminate(); signal.removeEventListener('abort', stop); }, stop = () => { end(); no(stopped()); };
-    w.onmessage = ({ data: m }) => { if (m.progress !== undefined) return onProgress?.(m.progress); end(); if (m.error !== undefined) no(m.final ? new Final(m.error) : new Error(m.error)); else ok(m.done); };
-    w.onerror = (e) => { end(); no(new Error(e.message || 'A background task stopped. The browser may be short of memory.')); };
+    let here = false; w.onmessage = ({ data: m }) => { if (m.here) { here = true; return; } if (m.progress !== undefined) return onProgress?.(m.progress); end(); if (m.error !== undefined) no(m.lost ? new Unreachable() : m.final ? new Final(m.error) : new Error(m.error)); else ok(m.done); };
+    w.onerror = (e) => { end(); no(here || e.message ? new Error(e.message || 'A background task stopped. The browser may be short of memory.') : new Unreachable()); };
     signal.addEventListener('abort', stop); if (signal.aborted) return stop(); w.postMessage(ask, give);
   });
 }
@@ -55,7 +57,7 @@ export const engine: Engine = {
     const m = await lib(), input = new m.Input({ source: new m.BlobSource(file), formats: m.ALL_FORMATS }); try { const f = await input.getFormat().catch(() => null), v = f && (await input.getPrimaryVideoTrack()); if (!v || ![m.MP4, m.QTFF, m.WEBM, m.MATROSKA].some((x) => x === f)) throw sorry(); if (!(await v.canDecode())) throw new Final('This browser cannot play that video. Save it as an MP4 (H.264) and add it again.'); return { mime: f === m.WEBM || f === m.MATROSKA ? 'video/webm' : 'video/mp4', still: false, duration: await v.computeDuration(), width: v.displayWidth, height: v.displayHeight }; } finally { input.dispose(); }
   },
   async toMp3(file, signal, onProgress) {
-    const m = await lib(), i = await identify(file), rate = [44_100, 48_000].includes(i.sampleRate) ? i.sampleRate : 48_000, ch = await decode(file, rate), n = ch[0].length; await (mp3 ??= import('@mediabunny/mp3-encoder').then((x) => x.registerMp3Encoder()));
+    const m = await lib(), i = await identify(file), rate = [44_100, 48_000].includes(i.sampleRate) ? i.sampleRate : 48_000, ch = await decode(file, rate), n = ch[0].length; await (mp3 ??= part(import('@mediabunny/mp3-encoder')).then((x) => x.registerMp3Encoder(), (e) => { mp3 = null; throw e; }));
     const target = new m.BufferTarget(), out = new m.Output({ format: new m.Mp3OutputFormat(), target }), src = new m.AudioSampleSource({ codec: 'mp3', quality: new m.Quality({ bitrate: 320_000 }) }); out.addAudioTrack(src); await out.start();
     for (let at = 0; at < n; at += rate) { if (signal.aborted) { await out.cancel(); throw stopped(); } const len = Math.min(rate, n - at), data = new Float32Array(len * ch.length); ch.forEach((c, k) => data.set(c.subarray(at, at + len), k * len)); const s = new m.AudioSample({ data, format: 'f32-planar', numberOfChannels: ch.length, sampleRate: rate, timestamp: at / rate }); await src.add(s); s.close(); onProgress(at / n); }
     await out.finalize(); return new Blob([target.buffer!], { type: 'audio/mpeg' });

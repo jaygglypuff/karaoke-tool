@@ -18,11 +18,14 @@ Three decisions carry most of the weight:
 
 1. **PostgreSQL is also the queue.** A job and the project it changes commit in one
    transaction, so a crash can never leave them disagreeing. There is no Redis to run.
-2. **One function decides what happens next.** `nextStep()` (`src/server/jobs/next-step.ts`) is pure:
+2. **One function decides what happens next.** `nextStep()` (`src/shared/next-step.ts`) is pure:
    project snapshot in, next job or "waiting for you" out. Single-song, bulk, resume and
    retry all go through it, so every stage is independently resumable.
 3. **One renderer draws preview and export.** `src/shared/karaoke.ts` draws a frame on any
    Canvas 2D context. The browser preview and the MP4 renderer both call it.
+
+Files go through `services/storage.ts`, to a folder or to a bucket. It waits out a short outage of the bucket and tells the user about a
+longer one. Files of a deleted song are removed by a `clean` job, which is saved together with the deletion and keeps trying.
 
 ## Production workflow
 
@@ -55,7 +58,7 @@ Source of truth: `https://acemusic.ai/api-docs/openapi.json`. Client: `src/serve
 
 ## Lyric synchronization
 
-The instrumental has no voice to align to. The engine (`services/sync.ts`) therefore works in two steps:
+The instrumental has no voice to align to. The engine (`src/shared/sync.ts`) therefore works in two steps:
 
 1. Time the lyrics on the **source**: from LRC timestamps if supplied, else from the vocal-melody
    MIDI of ACE `score_transcribe` if the detailed analysis was bought, else from estimated vocal activity.
@@ -122,6 +125,24 @@ How chats and workers share the work:
 
 `tests/agents.test.ts` runs several chats and workers at once and kills a worker half-way. `npm run test:agents` does it with real
 Claude agents and a stand-in ACE Music; it needs the `claude` command and uses your Claude plan.
+
+## Inside Claude
+
+`src/artifact` is the same studio as one static page, for people without a server. The pages of `src/web` are not copied: they talk to
+`/api/…` through `src/web/api.ts`, and there the artifact plugs in `studio.ts`, which answers the same routes from the browser's own storage.
+
+| On a server | In the artifact |
+|---|---|
+| PostgreSQL | IndexedDB (`store.ts`), shared by all tabs |
+| `nextStep()` and the worker | The same `nextStep()` (`rules.ts`) and one worker for all tabs, held by a browser lock (`jobs.ts`). If its tab closes, another one takes over |
+| FFmpeg | Mediabunny and WebCodecs in two web workers (`analysis.worker.ts`, `video.worker.ts`) |
+| Claude API for arrangements | `claude.sample`, which uses the reader's own plan and asks them first. Without it: the same rule-based arranger |
+| S3 and backups | Files stay in the browser. `backup.ts` writes and reads a ZIP with everything |
+| Accounts | None. `cloud.ts` keeps a second copy of each song's text under `data/users/<id>/`, which only that person can read |
+
+Analysis, arranging, timing, names, file formats and the frame renderer live in `src/shared` and are the same code in both. What a browser
+cannot do is missing here: batches, cloud storage, publishing, and covers ordered without the user. The page loads nothing from other
+sites. `vite.artifact.config.ts` builds it with relative addresses, because Claude serves it from a folder.
 
 ## Web app
 

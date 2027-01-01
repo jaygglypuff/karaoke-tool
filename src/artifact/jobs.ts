@@ -2,11 +2,11 @@
 import { arrangeByRule } from '../shared/arrange.ts';
 import type { Features } from '../shared/dsp.ts';
 import { coverName, karaokeName, videoTag } from '../shared/names.ts';
-import { Final, type Engine } from './engine.ts';
+import { Final, Unreachable, type Engine } from './engine.ts';
 import { addPrompt, advance, announce, coverOf, now, onFailed, uid } from './rules.ts';
 import { allSongs, alone, dropFile, edit, expose, getFeatures, getFile, getLists, getSong, listen, mark, putFeatures, putFile, sweep, tell, type Asset, type Job, type Song } from './store.ts';
 
-const TRIES = 3, VIDEO: Job['type'][] = ['render', 'preview'], OTHER: Job['type'][] = ['analyze', 'arrange', 'cover', 'sync'];
+const TRIES = 3, WAITING = 'Waiting for your connection. If this stays here while you are online, reload the page.', VIDEO: Job['type'][] = ['render', 'preview'], OTHER: Job['type'][] = ['analyze', 'arrange', 'cover', 'sync'];
 const state = new Map<string, { progress: number; message: string }>(), active = new Map<string, { song: string; stop: AbortController }>(), notBefore = new Map<string, number>(), bells = new Set<() => void>();
 /** How far a job is. Kept out of the saved song, because it changes all the time. */
 export const progressOf = (j: Job) => state.get(j.id) ?? { progress: 0, message: null };
@@ -20,6 +20,7 @@ listen((m) => {
   if (m.t === 'project') for (const [job, a] of active) if (!getSong(a.song)?.jobs.some((j) => j.id === job)) a.stop.abort(); // cancelled or deleted, perhaps in another tab
   for (const b of bells) b();
 });
+globalThis.addEventListener?.('online', () => { notBefore.clear(); for (const b of bells) b(); });
 const rest = () => new Promise<void>((r) => { const go = () => { clearTimeout(t); bells.delete(go); r(); }, t = setTimeout(go, 4000); bells.add(go); });
 const next = (types: Job['type'][]) => allSongs().filter((s) => !s.paused && !s.cancelled && !s.away?.length).flatMap((s) => s.jobs.filter((j) => j.status === 'queued' && types.includes(j.type) && (notBefore.get(j.id) ?? 0) <= Date.now()).map((j) => ({ s, j }))).sort((a, b) => b.s.priority - a.s.priority || a.s.position - b.s.position || a.j.created_at.localeCompare(b.j.created_at))[0];
 
@@ -38,8 +39,9 @@ async function work(engine: Engine, song: string, job: string) {
     const apply = await handlers[j.type]({ engine, s, j, say, signal: stop.signal, keep: async (file, a) => { const x: Asset = { id: uid(), bytes: file.size, duration_sec: null, meta: {}, sha256: '', created_at: now(), ...a }; await putFile(x.id, file, x.mime); made.push(x.id); await expose([x.id]); return x; } });
     let kept = false; await change(song, (x) => { if (!x.jobs.some((y) => y.id === job)) return false; x.jobs = x.jobs.filter((y) => y.id !== job); apply(x); kept = true; }); if (kept) made.length = 0;
   } catch (e) {
-    if (!stop.signal.aborted) { const m = (e as Error)?.message || 'This step did not work.', give = e instanceof Final || j.attempts >= TRIES; console.warn(`${j.type} failed (${j.attempts} of ${TRIES}): ${m}`); if (!give) notBefore.set(job, Date.now() + 1500 * j.attempts); await change(song, (x) => { const y = x.jobs.find((z) => z.id === job); if (!y) return false; if (give) onFailed(x, y, m); else y.status = 'queued'; }).catch(() => {}); }
-  } finally { active.delete(job); state.delete(job); for (const id of made) await dropFile(id).catch(() => {}); }
+    if (!stop.signal.aborted && e instanceof Unreachable) { say(0, WAITING); notBefore.set(job, Date.now() + 10_000); await change(song, (x) => { const y = x.jobs.find((z) => z.id === job); if (!y) return false; y.status = 'queued'; y.attempts--; }).catch(() => {}); }
+    else if (!stop.signal.aborted) { const m = (e as Error)?.message || 'This step did not work.', give = e instanceof Final || j.attempts >= TRIES; console.warn(`${j.type} failed (${j.attempts} of ${TRIES}): ${m}`); if (!give) notBefore.set(job, Date.now() + 1500 * j.attempts); await change(song, (x) => { const y = x.jobs.find((z) => z.id === job); if (!y) return false; if (give) onFailed(x, y, m); else y.status = 'queued'; }).catch(() => {}); }
+  } finally { active.delete(job); if (state.get(job)?.message !== WAITING) state.delete(job); for (const id of made) await dropFile(id).catch(() => {}); }
 }
 
 interface Ctx { engine: Engine; s: Song; j: Job; signal: AbortSignal; say: (p: number, m: string) => void; keep: (f: Blob, a: Pick<Asset, 'kind' | 'filename' | 'mime'> & Partial<Asset>) => Promise<Asset> }

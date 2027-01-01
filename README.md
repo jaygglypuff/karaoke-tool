@@ -7,7 +7,12 @@ There are two ways to make the covers:
 - **With your plans (no extra bill):** Claude makes them in a chat, using the ACE Music connector and your ACE Music plan's credits, and delivers them to the studio. Needs a paid ACE Music plan, because downloads do.
 - **With the ACE Music API (pay per use, about $0.31 a song):** the studio orders them by itself.
 
-It runs on your own server: a web app, a background worker and PostgreSQL. How it is built and why: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+And there are two places to run it:
+
+- **On a server**, such as [Railway](#install-on-railway) or [your own](#install-with-docker): a web app, a background worker and PostgreSQL. It works while your computer is off and makes whole lists.
+- **[Inside Claude](#run-it-inside-claude)**, as an artifact: nothing to host and no account to make. Your browser does the work, so the page has to stay open.
+
+How it is built and why: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Install on Railway
 
@@ -46,6 +51,27 @@ Settings shows the addresses to copy. In Claude, add two custom connectors, **AC
 Claude gets a link to your recording that works for two hours. It cannot confirm rights, approve covers or publish. You can also make a cover on acemusic.ai yourself and add the file on the song's page.
 
 You can run several chats at once. Each one takes its own songs, so none is made or paid for twice. If you close a chat half-way, its song is free again after 30 minutes, or at once with **Claude has stopped** on the song's page.
+
+## Run it inside Claude
+
+The studio also exists as a Claude artifact: a page that opens in Claude. It uses your ACE Music and Claude plans and nothing else, so there is no extra bill.
+
+1. Add a recording you may use and confirm your rights. The page finds its tempo, key and chords, and describes the cover for ACE Music.
+2. Save a copy of the recording, open [acemusic.ai](https://acemusic.ai), upload it there as the source of a cover and paste the description.
+3. Drop the finished instrumental on the song's page. It is checked, you listen to it and approve it.
+4. Add the lyrics, correct the timing, choose a design and render the MP4.
+
+| | On a server | Inside Claude |
+|---|---|---|
+| Keeps working when everything is closed | Yes | No, keep the page open |
+| Covers | Claude orders and delivers them, or the ACE Music API | You carry two files to and from acemusic.ai |
+| Many songs | Lists of hundreds | A few at a time |
+| Drive, Dropbox, OneDrive, YouTube, Facebook | Yes | No, you download the files |
+| Where songs are kept | Your server and bucket | This browser, and a copy of the words, timing and design in your Claude account |
+
+Recordings, instrumentals and videos stay in that one browser, and they are gone if its data is cleared. Use **Settings > Save a backup** for anything you want to keep.
+
+An artifact is private until its owner shares it, and everyone who opens it has their own songs. To put your own copy in Claude, run `npm run build:artifact` and ask Claude Code to publish the folder `dist-artifact` as an artifact that may use `sample`, `downloads`, `db` and `user`.
 
 ## Install with Docker
 
@@ -122,10 +148,14 @@ Needs Node 22.12+, PostgreSQL 16 and FFmpeg.
 npm install && cp .env.example .env         # set DATABASE_URL and APP_SECRET
 npm run dev                                 # app on http://localhost:5173
 npm run build                               # type check and production build
-TEST_DATABASE_URL=postgres://user:pass@localhost/postgres npm test
+npm run build:artifact                      # the version for Claude, in dist-artifact
+export TEST_DATABASE_URL=postgres://user:pass@localhost/postgres
+npm test                                    # rules, API, worker, both video makers
+npm run test:web                            # the server version in a real browser, after npm run build
+npm run test:artifact                       # the version for Claude in a real browser, after npm run build:artifact
 ```
 
-The tests start the real API and worker on throwaway databases. They replace the outside services with stand-ins from `tests/support`, which the application never loads, so a test run costs nothing and proves nothing about the live services.
+The tests start the real API and worker on throwaway databases. They replace the outside services with stand-ins from `tests/support`, which the application never loads, so a test run costs nothing and proves nothing about the live services. The two browser checks need Playwright with Chromium, which is not one of this project's packages. They measure the finished videos: size, sound, colours, and whether the right word is lit at the right time.
 
 ## Rights
 

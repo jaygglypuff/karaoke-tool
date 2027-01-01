@@ -2,10 +2,10 @@ import { one, q, tx, type Row, type Tx, pool } from '../db.ts';
 import { emit } from '../util.ts';
 
 /** io = mostly waiting on other services; cpu = analysis and rendering. */
-export const LANES: Record<string, 'io' | 'cpu'> = { identify: 'io', fetch_source: 'io', analyze: 'cpu', arrange: 'io', cover: 'io', sync: 'cpu', render: 'cpu', preview: 'cpu', detail: 'io', describe: 'io', vocal_check: 'io', cloud: 'io', publish: 'io' };
+export const LANES: Record<string, 'io' | 'cpu'> = { identify: 'io', fetch_source: 'io', analyze: 'cpu', arrange: 'io', cover: 'io', sync: 'cpu', render: 'cpu', preview: 'cpu', detail: 'io', describe: 'io', vocal_check: 'io', cloud: 'io', publish: 'io', clean: 'io' };
 /** Jobs on the main production line. The others run beside it and never hold it up. */
 export const PIPELINE = ['identify', 'fetch_source', 'analyze', 'detail', 'arrange', 'cover', 'sync', 'render'];
-const ATTEMPTS: Record<string, number> = { identify: 5, render: 3, cloud: 6, publish: 3 };
+const ATTEMPTS: Record<string, number> = { identify: 5, render: 3, cloud: 6, publish: 3, clean: 11 };
 export const LEASE = 60;
 
 /** Returns null when the same work is already queued or running. */
@@ -34,4 +34,8 @@ export async function progress(job: Row, p: number | null, message?: string) {
   await q('UPDATE jobs SET progress=coalesce($2,progress), message=coalesce($3,message) WHERE id=$1', [job.id, p, message ?? null]);
   await emit(job.user_id, 'project', job.project_id);
 }
+/** Has the worker take files out of the storage. The order is saved together with what made them superfluous, so that none is forgotten. */
+export async function discard(assets: Row[], t: Tx) { if (assets.length) await enqueue({ type: 'clean', userId: assets[0].user_id, payload: { keys: assets.map((a) => a.storage_key) }, dedupe: `clean:${assets[0].storage_key}` }, t); }
+/** Deletes entries of `assets`, with their files. */
+export const dropAssets = (where: string, args: unknown[]) => tx(async (t) => discard(await q(`DELETE FROM assets WHERE ${where} RETURNING storage_key, user_id`, args, t), t));
 export const inTx = tx;
