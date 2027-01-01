@@ -1,6 +1,6 @@
 /** Pages that are fetched when they are needed, and what to show when that fails or a page breaks. */
 import { Component, useEffect, useReducer, useState, type ComponentType, type ReactNode } from 'react';
-import { client } from './api.ts';
+import { ApiError, askAgain, client, useFailure } from './api.ts';
 import { Button, Empty, Spinner } from './ui.tsx';
 
 const parts: (() => Promise<unknown>)[] = [];
@@ -20,6 +20,12 @@ export function page<P extends object>(load: () => Promise<ComponentType<P>>): C
     // If the site answers but this file is gone, the studio was updated while the page was open. Starting afresh gets the new one.
     return <Empty title="This page could not be loaded" action={<Button onClick={() => open(async () => ((await answers()) ? location.reload() : sorry()))}>Try again</Button>}>Your connection may be gone for a moment.</Empty>;
   };
+}
+/** Stands where something from the studio will appear. If it does not come, this says why and keeps asking, unless the answer would be the same. */
+export function Loading() {
+  const [since] = useState(Date.now), failed = useFailure(since), [bad, setBad] = useState<Error | null>(null), final = bad instanceof ApiError && bad.status >= 400 && bad.status < 500; useEffect(askAgain, []); useEffect(() => { if (failed) setBad(failed); }, [failed]);
+  useEffect(() => { if (!bad || final) return; const t = setInterval(askAgain, 10_000); return () => clearInterval(t); }, [bad, final]);
+  return bad ? <Empty title="This could not be loaded" action={<Button onClick={() => { setBad(null); askAgain(); }}>Try again</Button>}>{bad.message}{!final && ' This page keeps trying by itself.'}</Empty> : <Spinner />;
 }
 /** Keeps the menu and everything else usable when something on a page breaks. */
 export class Guard extends Component<{ children: ReactNode }, { broken: boolean }> {

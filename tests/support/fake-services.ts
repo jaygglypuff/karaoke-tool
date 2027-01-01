@@ -1,10 +1,11 @@
 /** Test-only stand-ins for the song catalogues, Google (sign-in, Drive, YouTube) and an S3 bucket. */
-import { createServer, type IncomingMessage } from 'node:http';
+import { createServer } from 'node:http';
+import { body } from './body.ts';
 import { createHash } from 'node:crypto';
 export interface FakeServices { url: string; close(): void; drive: Map<string, any>; videos: any[]; s3: Map<string, Buffer>; files: Map<string, [Buffer, string]>; driveDown: number; /** How many of the next calls to the bucket fail. */ s3Down: number; catalogue: (term: string) => any[]; cut: number }
 export async function fakeServices(): Promise<FakeServices> {
   const f: FakeServices = { url: '', close: () => srv.close(), drive: new Map(), videos: [], s3: new Map(), files: new Map(), driveDown: 0, s3Down: 0, cut: 0, catalogue: (t) => [{ trackId: 1, trackName: t.replace(/ Test Artist$/, ''), artistName: 'Test Artist', collectionName: 'Album', releaseDate: '2001-01-01', trackTimeMillis: 50_000, primaryGenreName: 'Pop', trackViewUrl: 'https://music.apple.com/x' }] };
-  const body = async (r: IncomingMessage) => { const c: Buffer[] = []; for await (const x of r) c.push(x as Buffer); return Buffer.concat(c); }; let n = 0; const sessions = new Map<string, any>();
+  let n = 0; const sessions = new Map<string, any>();
   const srv = createServer(async (req, res) => {
     const u = new URL(req.url!, 'http://x'), p = u.pathname, data = await body(req), json = (o: unknown, c = 200, h = {}) => { res.writeHead(c, { 'content-type': 'application/json', ...h }); res.end(JSON.stringify(o)); };
     const file = f.files.get(p); if (file) { res.writeHead(200, { 'content-type': file[1] }); return res.end(file[0]); } if (p.startsWith('/93.184.216.34/')) { res.writeHead(404); return res.end(); }

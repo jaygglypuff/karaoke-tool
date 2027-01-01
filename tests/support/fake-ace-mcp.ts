@@ -1,5 +1,6 @@
 /** A stand-in for ACE Music's connector. The real one shows its tools only after sign-in, so these names are invented: Claude has to manage with whatever names it finds. */
 import { createServer, type IncomingMessage } from 'node:http';
+import { body } from './body.ts';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
@@ -27,7 +28,7 @@ export async function fakeAceMcp(o: { credits: number; cover: Buffer; publish: (
     tool('buy_credits', 'Buy more credits with the saved card.', z.object({ credits: z.number().int().positive() }), async (i) => { f.bought += i.credits; f.credits += i.credits; return { bought: i.credits }; });
     return s;
   };
-  const handler = createMcpHandler(build, { responseMode: 'json' }), body = async (r: IncomingMessage) => { const c: Buffer[] = []; for await (const x of r) c.push(x as Buffer); return Buffer.concat(c).toString(); };
-  const srv = createServer(async (req, res) => { const b = req.method === 'POST' ? await body(req) : undefined, h = new Headers(); for (const [k, v] of Object.entries(req.headers)) if (typeof v === 'string' && !['content-length', 'connection', 'transfer-encoding'].includes(k)) h.set(k, v); const x = await handler.fetch(new Request(`http://127.0.0.1${req.url}`, { method: req.method, headers: h, body: b }), b ? { parsedBody: JSON.parse(b) } : {}); res.writeHead(x.status, Object.fromEntries(x.headers)); res.end(Buffer.from(await x.arrayBuffer())); });
+  const handler = createMcpHandler(build, { responseMode: 'json' }), text = async (r: IncomingMessage) => (await body(r)).toString();
+  const srv = createServer(async (req, res) => { const b = req.method === 'POST' ? await text(req) : undefined, h = new Headers(); for (const [k, v] of Object.entries(req.headers)) if (typeof v === 'string' && !['content-length', 'connection', 'transfer-encoding'].includes(k)) h.set(k, v); const x = await handler.fetch(new Request(`http://127.0.0.1${req.url}`, { method: req.method, headers: h, body: b }), b ? { parsedBody: JSON.parse(b) } : {}); res.writeHead(x.status, Object.fromEntries(x.headers)); res.end(Buffer.from(await x.arrayBuffer())); });
   await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r)); f.url = `http://127.0.0.1:${(srv.address() as any).port}/mcp`; return f;
 }

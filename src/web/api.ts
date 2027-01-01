@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from 'react';
-import { QueryClient, useMutation, useQuery } from '@tanstack/react-query';
+import { notifyManager, QueryClient, useMutation, useQuery } from '@tanstack/react-query';
 
 export class ApiError extends Error { constructor(message: string, public status: number, public code?: string) { super(message); } }
 /** Nothing waits silently for a connection: on the web the user is told, and the artifact version needs none. */
@@ -58,6 +58,10 @@ export const fileUrl = (id: string) => platform.fileUrl(id);
 /** Where a stored file can be downloaded. Use it with <Save>. */
 export const filePath = (id: string) => `/api/assets/${id}/file?download`;
 export const useApi = <T = any>(path: string | null, opts: { /** Milliseconds until the next look, or false for none. */ again?: (d?: T) => number | false; keep?: boolean } = {}) => useQuery<T>({ queryKey: [path], queryFn: () => get(path!), enabled: !!path, refetchInterval: opts.again && ((q) => opts.again!(q.state.data)), ...(opts.keep ? { placeholderData: (p: any) => p } : {}) });
+const missing = () => client.getQueryCache().getAll().filter((q) => q.isActive() && q.state.data === undefined);
+/** Why the screen is still waiting: nothing it needs is on its way any more, and something has failed since then. */
+export const useFailure = (since: number) => useSyncExternalStore((f) => client.getQueryCache().subscribe(notifyManager.batchCalls(f)), () => { const m = missing(); return m.some((q) => q.state.fetchStatus !== 'idle') ? null : (m.find((q) => q.state.errorUpdatedAt >= since)?.state.error ?? null); });
+export const askAgain = () => void client.refetchQueries({ type: 'active', predicate: (q) => q.state.data === undefined });
 export const refresh = (...prefix: string[]) => client.invalidateQueries({ predicate: (q) => prefix.some((p) => String(q.queryKey[0]).startsWith(p)) });
 /** A button's action: reports errors as a toast and refreshes what changed. */
 export function useAct<A = void>(fn: (a: A) => Promise<any>, o: { done?: string | ((r: any) => string | void); refresh?: string[]; quiet?: boolean } = {}) {

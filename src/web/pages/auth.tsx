@@ -1,17 +1,18 @@
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { client, post, useApi } from '../api.ts';
+import { Loading } from '../page.tsx';
 import { Button, Note, Text } from '../ui.tsx';
 
 export function Frame({ title, children, foot }: { title: string; children: ReactNode; foot?: ReactNode }) { return <main className="auth"><div className="auth-art" aria-hidden><p><span>Sing it</span> your own way</p></div><section><img src="/icon.svg" width={44} height={44} alt="" /><h1>{title}</h1>{children}{foot && <p className="auth-foot">{foot}</p>}</section></main>; }
 function useForm(path: string, after?: (r: any) => void) { const [busy, setB] = useState(false), [error, setE] = useState(''), nav = useNavigate(); return { busy, error, submit: async (e: FormEvent, body: object) => { e.preventDefault(); setB(true); setE(''); try { const r = await post(path, body); if (after) after(r); else { client.clear(); client.setQueryData(['/api/me'], r); nav('/', { replace: true }); } } catch (x) { setE((x as Error).message); } setB(false); } }; }
 
 export function SignIn({ create }: { create?: boolean }) {
-  const [email, setEmail] = useState(''), [password, setPw] = useState(''), [name, setName] = useState(''), f = useForm(create ? '/api/auth/register' : '/api/auth/login'), opts = useApi('/api/auth/options').data, [sp] = useSearchParams();
-  return <Frame title={create ? 'Create your studio' : 'Welcome back'} foot={create ? <>Already have an account? <Link to="/login">Sign in</Link></> : <>{opts?.signups !== false && <>New here? <Link to="/register">Create an account</Link> · </>}<Link to="/forgot">Forgot your password?</Link></>}>
+  const [email, setEmail] = useState(''), [password, setPw] = useState(''), [name, setName] = useState(''), f = useForm(create ? '/api/auth/register' : '/api/auth/login'), opts = useApi('/api/auth/options').data, [sp] = useSearchParams(); if (!opts) return <Frame title={create ? 'Create your studio' : 'Welcome back'}><Loading /></Frame>;
+  return <Frame title={create ? 'Create your studio' : 'Welcome back'} foot={create ? <>Already have an account? <Link to="/login">Sign in</Link></> : <>{opts.signups !== false && <>New here? <Link to="/register">Create an account</Link> · </>}<Link to="/forgot">Forgot your password?</Link></>}>
     {(f.error || sp.get('problem')) && <Note kind="bad">{f.error || sp.get('problem')}</Note>}
     <form onSubmit={(e) => f.submit(e, create ? { email, password, name } : { email, password })}>{create && <Text label="Name" value={name} onChange={setName} autoComplete="name" required />}<Text label="Email" type="email" value={email} onChange={setEmail} autoComplete="email" required /><Text label="Password" type="password" value={password} onChange={setPw} autoComplete={create ? 'new-password' : 'current-password'} minLength={create ? 10 : undefined} hint={create ? 'At least 10 characters' : undefined} required /><Button kind="primary" type="submit" busy={f.busy}>{create ? 'Create account' : 'Sign in'}</Button></form>
-    {opts?.google && <a className="btn plain" href="/api/auth/google">Continue with Google</a>}
+    {opts.google && <a className="btn plain" href="/api/auth/google">Continue with Google</a>}
   </Frame>;
 }
 export function Forgot() { const [email, set] = useState(''), [sent, done] = useState(false), f = useForm('/api/auth/forgot', () => done(true)); return <Frame title="Reset your password" foot={<Link to="/login">Back to sign in</Link>}>{f.error && <Note kind="bad">{f.error}</Note>}{sent ? <p>If there is an account for {email}, a reset link is on its way. It works for one hour.</p> : <form onSubmit={(e) => f.submit(e, { email })}><Text label="Email" type="email" value={email} onChange={set} required /><Button kind="primary" type="submit" busy={f.busy}>Send reset link</Button></form>}</Frame>; }

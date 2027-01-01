@@ -16,6 +16,7 @@ export function CopyText({ text, label, long }: { text: string; label: string; l
 export const AskClaude = ({ text }: { text: string }) => <><p className="dim">Paste this into a Claude chat:</p><CopyText text={text} label="the request" /></>;
 
 export const Step = ({ n, children }: { n: number; children: ReactNode }) => <li><b className="step-n">{n}</b><div>{children}</div></li>;
+/** The page that shows this waits until both answers are there. */
 export function ConnectClaude() {
   const st = useApi('/api/status').data, apps = useApi<any[]>('/api/apps').data, rm = useAct((id: string) => del(`/api/apps/${id}`), { refresh: ['/api/apps', '/api/status'], done: 'Disconnected' }); if (!st || !apps) return null;
   return <section className="panel step"><h2>Claude</h2><p>Claude makes your covers with your Claude and ACE Music plans, so there is no extra bill. Each cover uses ACE Music credits.</p>

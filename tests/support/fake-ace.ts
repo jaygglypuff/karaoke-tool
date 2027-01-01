@@ -1,5 +1,6 @@
 /** Test-only stand-in for the ACE Music API, written from its published contract. It is never loaded by the application. */
-import { createServer, type IncomingMessage } from 'node:http';
+import { createServer } from 'node:http';
+import { body } from './body.ts';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
@@ -11,7 +12,6 @@ export async function fakeAce(dir: string): Promise<FakeAce> {
   const ff = (...a: string[]) => execFileSync('ffmpeg', ['-y', '-v', 'error', '-i', join(dir, 'cover.wav'), ...a]); ff('-b:a', '192k', join(dir, 'cover.mp3')); ff(join(dir, 'cover.flac'));
   const files: Record<string, [Buffer, string]> = { '/f/cover.mp3': [readFileSync(join(dir, 'cover.mp3')), 'audio/mpeg'], '/f/cover.flac': [readFileSync(join(dir, 'cover.flac')), 'audio/flac'] };
   const f: FakeAce = { url: '', close: () => srv.close(), tasks: new Map(), uploads: [], posts: [], maxLive: {}, fail: () => null, loseReplies: 0, seconds: 0.3 }, byKey = new Map<string, { id: string; body: string }>();
-  const body = async (r: IncomingMessage) => { const c: Buffer[] = []; for await (const x of r) c.push(x as Buffer); return Buffer.concat(c); };
   const srv = createServer(async (req, res) => {
     const json = (c: number, o: unknown) => { res.writeHead(c, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); }, err = (c: number, type: string, message: string, retryable = false, more = {}) => json(c, { error: { type, message, retryable, ...more } }), path = req.url!.split('?')[0];
     if (files[path]) { res.writeHead(200, { 'content-type': files[path][1], 'content-length': files[path][0].length }); return res.end(files[path][0]); }

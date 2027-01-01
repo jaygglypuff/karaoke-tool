@@ -5,10 +5,11 @@ import { CirclePlus, Download, FolderInput, Upload, X } from 'lucide-react';
 import { TEMPLATES } from '../shared/design.ts';
 import { guessSong } from '../shared/names.ts';
 import { bytes, post, refresh, toast, upload, useApi } from '../web/api.ts';
-import { Now } from '../web/pages/home.tsx';
+import { Now, useNeed } from '../web/pages/home.tsx';
 import { Defaults, noRights, PlanForm, planSettings, ProjectCard, RightsForm, rightsReady, usePlan } from '../web/pages/parts.tsx';
 import { Sample } from '../web/stage.tsx';
-import { AUDIO, Bar, Button, Drop, Head, LinkButton, Note, Save, Spinner, Text } from '../web/ui.tsx';
+import { Loading } from '../web/page.tsx';
+import { AUDIO, Bar, Button, Drop, Head, LinkButton, Note, Save, Text } from '../web/ui.tsx';
 
 const still = () => matchMedia('(prefers-reduced-motion: reduce)').matches, SCREEN = TEMPLATES.find((t) => t.id === 'cinematic')!.doc;
 /** Backups can be opened wherever recordings can: a ZIP is never a song. */
@@ -16,11 +17,11 @@ const isBackup = (f: File) => /\.zip$/i.test(f.name);
 async function bringBack(f: File) { try { const r = await upload('/api/restore', f); toast([r.added.length && `${r.added.length} song${r.added.length > 1 ? 's' : ''} opened`, r.kept && `${r.kept} already here`].filter(Boolean).join(', ')); void refresh('/api/'); return true; } catch (e) { toast((e as Error).message, 'bad'); return false; } }
 
 export function Home() {
-  const d = useApi('/api/dashboard').data, recent = useApi('/api/projects?limit=8').data, kept = useApi('/api/status').data?.account, nav = useNavigate(), [busy, setBusy] = useState(false); if (!d || !recent) return <Spinner />;
+  const d = useApi('/api/dashboard').data, recent = useApi('/api/projects?limit=8').data, need = useNeed(), kept = useApi('/api/status').data?.account, nav = useNavigate(), [busy, setBusy] = useState(false); if (!d || !recent || !need) return <Loading />;
   const take = async (files: File[]) => { const zips = files.filter(isBackup), songs = files.filter((f) => !isBackup(f)); if (zips.length) { setBusy(true); for (const f of zips) await bringBack(f); setBusy(false); } if (songs.length) nav('/create', { state: { files: songs } }); };
   const add = <Drop accept={`${AUDIO},.zip`} multiple onFiles={take}><Upload size={22} /><b>{busy ? 'Opening the backup' : 'Add a recording'}</b><span className="dim">MP3, WAV, FLAC or M4A, or a backup ZIP from this studio</span></Drop>;
   if (!d.total && !recent.total) return <><div className="marquee"><Sample design={SCREEN} title="" artist="" play={!still()} still={still()} width={1280} /></div><div className="start"><div><h1>What are you singing?</h1><p>Add a song you may use. You get its tempo, key and chords, a description for ACE Music to play from, and a karaoke video with words that fill as they are sung.</p></div><div>{add}<p className="hint">{kept === 'off' ? 'Your files stay in this browser. Nothing is uploaded.' : 'Your recordings stay in this browser. Only a song\'s words and settings are also kept in your Claude account.'}</p></div></div></>;
-  return <><Head title="Studio"><LinkButton to="/create" kind="primary" icon={<CirclePlus size={16} />}>New song</LinkButton></Head><Now queue={d.queue} queued={d.queued} /><section><h2 className="over">Recent songs</h2><div className="cards">{recent.items.map((p: any) => <ProjectCard key={p.id} p={p} />)}</div></section></>;
+  return <><Head title="Studio"><LinkButton to="/create" kind="primary" icon={<CirclePlus size={16} />}>New song</LinkButton></Head><Now need={need} queue={d.queue} queued={d.queued} /><section><h2 className="over">Recent songs</h2><div className="cards">{recent.items.map((p: any) => <ProjectCard key={p.id} p={p} />)}</div></section></>;
 }
 
 interface Item { file: File; title: string; artist: string }
@@ -47,7 +48,7 @@ const ACCOUNT = {
   off: 'In this view nothing is kept in your Claude account, so a backup is the only second copy.',
 };
 export function Preferences() {
-  const d = useApi('/api/dashboard').data, st = useApi('/api/status').data, [busy, setBusy] = useState(false); if (!d || !st) return <Spinner />;
+  const d = useApi('/api/dashboard').data, st = useApi('/api/status').data, [busy, setBusy] = useState(false); if (!d || !st) return <Loading />;
   return <div className="narrow"><Head title="Settings" />
     <section className="panel step"><h2>Backup</h2><p>{d.total ? <><b>{bytes(d.storageBytes)}</b> of recordings and videos are kept in this browser.</> : 'Your songs are kept in this browser.'} A browser can clear them, for example when the computer runs short of space. A backup brings everything back, here or on another device.</p><p>{ACCOUNT[st.account as keyof typeof ACCOUNT]}</p>
       <div><Save path="/api/backup.zip" className={`btn primary ${d.total ? '' : 'off'}`}><Download size={16} />Save a backup of every song</Save></div><Drop accept=".zip,application/zip" multiple onFiles={async (f) => { setBusy(true); for (const x of f) await bringBack(x); setBusy(false); }}><FolderInput size={22} /><b>{busy ? 'Opening the backup' : 'Open a backup'}</b><span className="dim">A ZIP saved here, or one song's ZIP</span></Drop></section>
