@@ -1,13 +1,11 @@
 import { z } from 'zod';
+import { cap, cut, STYLE_ROOM } from './style.ts';
 import type { Report } from './types.ts';
 
 export interface Arrangement { name: string; caption: string; exclusions: string; reasoning: string; author: 'studio' | 'claude' }
 export type MelodyRole = 'guide' | 'lead' | 'space';
 export interface ArrangeInput { song: { title?: string; artist?: string; version?: string | null; genre?: string | null }; report: Report; preference?: string; melodyRole?: MelodyRole; avoid?: string[]; instruction?: string }
 
-/** What ACE Music's connector takes as a style, in characters, and how much of it an arrangement may use: the rest is for the singer and for what to avoid. */
-export const STYLE_MAX = 1000, STYLE_ROOM = 820;
-const FOR_VOICE = 80;
 export const DEFAULT_EXCLUSIONS = 'synth presets, programmed drums, MIDI-sounding instruments, lo-fi sound';
 
 /** Each instrument has a job, each room its microphones: that is what makes a music model play like people and not like a keyboard. */
@@ -40,7 +38,6 @@ const MELODY: Record<MelodyRole, (lead: string) => string> = {
   lead: (l) => `${cap(l)} doubles the vocal melody in full, with a singer's phrasing.`,
   space: () => 'The vocal melody is left to the singer.',
 };
-const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 
 export function arrangeByRule(i: ArrangeInput): Arrangement {
   const { report: r, song } = i, genre = song.genre ?? '', wish = i.preference?.trim().replace(/\s+/g, ' ').replace(/[.\s]+$/, '') ?? '', pref = wish.toLowerCase();
@@ -58,7 +55,6 @@ export function arrangeByRule(i: ArrangeInput): Arrangement {
     reasoning: named || own ? `Uses the style you asked for, adapted to ${r.tempo} BPM in ${r.key}.` : `${r.tempo} BPM in ${r.key}, ${r.mood.join(', ')}; the song ${r.arc}. ${style.name} suited those qualities best of ${STYLES.length} directions.` };
 }
 /** At most `max` characters, ending with a whole word. */
-const cut = (s: string, max: number) => (s.length <= max ? s : s.slice(0, max + 1).replace(/\s+\S*$/, '').slice(0, max)).replace(/[\s,;:.]+$/, '');
 
 export const ArrangementOut = z.object({
   name: z.string().describe('Two to four words naming the direction'),
@@ -87,16 +83,3 @@ export function arrangerRequest(i: ArrangeInput): string {
   const facts = { title: song.title, artist: song.artist, version: song.version, genre: song.genre, tempo: r.tempo, tempoConfidence: r.tempoConfidence, feel: r.feel, key: r.key, progression: r.progression, sections: r.sections, dynamicRange: r.dynamicRange, brightness: r.brightness, percussiveness: r.percussiveness, mood: r.mood, arc: r.arc, description: r.detail?.description };
   return `Song facts:\n${JSON.stringify(facts)}\n\nMelody role: ${{ guide: 'one instrument quietly doubles the sung tune, as a guide for a karaoke singer', lead: 'an instrument doubles the sung tune in full', space: 'leave the tune to the singer' }[i.melodyRole ?? 'space']}.${i.preference ? `\nThe user prefers: ${i.preference}` : ''}${i.instruction ? `\nThe user asks: ${i.instruction}` : ''}${i.avoid?.length ? `\nAlready tried, choose something clearly different: ${i.avoid.join('; ')}` : ''}`;
 }
-
-const VOICE = /\b(?:vocals?|voices?|choirs?|singing|singers?|sung|spoken|speech|words?|humming|instrumental)\b/i;
-/** The text of an arrangement, and what to avoid as "No …", which is how ACE Music wants it. Whole sentences go if it is too long, the bans never do. */
-function brief(caption: string, exclusions: string, max: number, before = '', bans: string[] = []): string {
-  const no = [...bans, ...exclusions.split(/[,;\n]/).map((x) => x.trim().replace(/^(?:no|without|avoid)\s+/i, '').replace(/[.\s]+$/, '')).filter((x) => x && !VOICE.test(x))].slice(0, 14), tail = no.length ? ` ${cap(no.map((x) => `no ${x}`).join(', '))}.` : '';
-  const text = caption.replace(/\s+/g, ' ').trim().replace(/^instrumental(?: only)?[.,:;]\s*/i, '').replace(/,?\s*\b(?:no|without)\s+(?:vocals?|voices?|singing|lyrics|choir)\b/gi, ''), room = Math.max(0, max - before.length - tail.length);
-  let body = ''; for (const s of text.match(/[^.!?]+(?:[.!?]+(?=\s|$)|[.!?](?=\S)[^.!?]*)*\s*/g) ?? []) { if ((body + s).trimEnd().length + 1 > room) break; body += s; }
-  body = (body.trim() || cut(text, room - 1)).replace(/[,;:\s]+$/, ''); return `${before}${body}${/[.!?]$/.test(body) ? '' : '.'}${tail}`.trim();
-}
-/** For ACE Music's connector: the style of a sung cover, with room left for a word about the singer. */
-export const sungStyle = (caption: string, exclusions: string) => brief(caption, exclusions, STYLE_MAX - FOR_VOICE);
-/** For ACE Music's paid API, which reads 2000 characters. Without words to sing it makes an instrumental. */
-export const aceCaption = (caption: string, exclusions: string, sung = false) => (sung ? brief(caption, exclusions, 2000) : brief(caption, exclusions, 2000, 'Instrumental. ', ['vocals', 'choir', 'spoken words']));

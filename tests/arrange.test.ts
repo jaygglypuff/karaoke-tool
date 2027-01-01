@@ -1,6 +1,7 @@
 /** What ACE Music is asked to play: real instruments with jobs, a studio sound, and short enough to be read whole. */
 import { describe, expect, test } from 'vitest';
-import { aceCaption, arrangeByRule, ARRANGER, arrangerRequest, STYLE_ROOM, STYLES, sungStyle, type MelodyRole } from '../src/shared/arrange.ts';
+import { arrangeByRule, ARRANGER, arrangerRequest, STYLES, type MelodyRole } from '../src/shared/arrange.ts';
+import { aceCaption, STYLE_ROOM, sungStyle } from '../src/shared/style.ts';
 import type { Report } from '../src/shared/types.ts';
 
 const report: Report = { durationSec: 231, tempo: 104, tempoConfidence: 0.8, feel: 'steady, moderately driving', key: 'F# minor', keyConfidence: 0.8, chords: [], progression: ['F#m', 'D', 'A', 'E'], sections: [{ start: 0, end: 14, label: 'intro', energy: 0.3 }, { start: 14, end: 44, label: 'verse', energy: 0.5 }, { start: 44, end: 74, label: 'chorus', energy: 0.9 }, { start: 180, end: 215, label: 'chorus', energy: 1 }], energy: [], dynamicRange: 0.4, loudness: -9, brightness: 0.5, percussiveness: 0.5, mood: ['bittersweet', 'determined'], arc: 'builds steadily towards its last chorus', vocalShare: 0.7 };

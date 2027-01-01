@@ -1,5 +1,5 @@
 /** What a change means for a song. These are the server's decisions (shared/next-step.ts), applied to one document instead of a database. */
-import { aceCaption } from '../shared/arrange.ts';
+import { aceCaption } from '../shared/style.ts';
 import { defaultDesign, type Design } from '../shared/design.ts';
 import { timingProblems } from '../shared/lyrics.ts';
 import { nextStep, type Snapshot } from '../shared/next-step.ts';

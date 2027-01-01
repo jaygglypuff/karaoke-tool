@@ -81,7 +81,7 @@ export function projectRoutes(app: FastifyInstance) {
     const p = await createProject(r.user.id, { ...b, settings: { ...b.settings, ...(b.sourceUrl ? { sourceUrl: b.sourceUrl } : {}) } }); return { id: p.id };
   });
   app.get('/api/projects/:id', async (r) => {
-    const p = await mine(r), cov = await q('SELECT * FROM covers WHERE project_id=$1 ORDER BY version_no DESC', [p.id]), ids = [p.source_asset_id, ...cov.map((c) => c.mp3_asset_id)].filter(Boolean);
+    const p = await mine(r), cov = await q('SELECT * FROM covers WHERE project_id=$1 ORDER BY version_no DESC', [p.id]), ids = [p.source_asset_id, ...cov.flatMap((c) => [c.mp3_asset_id, c.sung_asset_id])].filter(Boolean);
     const an = await q(`SELECT asset_id, report, features->'peaks' AS peaks, detailed IS NOT NULL AS detailed FROM analyses WHERE asset_id=ANY($1)`, [ids]), d = await designFor(p.id, r.user.id);
     return {
       ...p, song: await one('SELECT * FROM songs WHERE id=$1', [p.song_id]), source: p.source_asset_id && (await one('SELECT id,filename,mime,bytes,duration_sec,meta,created_at FROM assets WHERE id=$1', [p.source_asset_id])),
@@ -205,7 +205,7 @@ export function projectRoutes(app: FastifyInstance) {
   app.post('/api/projects/:id/detailed', async (r) => { await needApi(r); const p = await mine(r); await update('projects', p.id, { settings: { ...p.settings, detailed: true } }); await q('UPDATE syncs SET lyrics_version=0 WHERE project_id=$1 AND method NOT LIKE $2', [p.id, 'Edited%']); await advance(p.id); return { ok: true }; });
 
   app.put('/api/projects/:id/lyrics', async (r) => {
-    const p = await mine(r), b = z.object({ body: z.string().trim().min(1, 'The lyrics are empty.').max(20_000), source: z.enum(['typed', 'file', 'licensed', 'public_domain', 'transcribed', 'sung']).default('typed'), rightsConfirmed: z.literal(true, { error: 'Confirm that you may use these lyrics.' }), rightsNote: z.string().max(500).default(''), version: z.number().int().min(0) }).parse(r.body);
+    const p = await mine(r), b = z.object({ body: z.string().trim().min(1, 'The lyrics are empty.').max(20_000), source: z.enum(['typed', 'file', 'licensed', 'public_domain', 'transcribed', 'sung', 'claude']).default('typed'), rightsConfirmed: z.literal(true, { error: 'Confirm that you may use these lyrics.' }), rightsNote: z.string().max(500).default(''), version: z.number().int().min(0) }).parse(r.body);
     if (!parseLyrics(b.body).length) throw new UserError('There are no sung lines in that text.'); const old = await one('SELECT version, body FROM lyrics WHERE project_id=$1', [p.id]);
     if ((old?.version ?? 0) !== b.version) throw new UserError('These lyrics were changed on another device. Reload to see the newer text.', 409, 'conflict');
     const bump = old && old.body === b.body ? 0 : 1, ok = await one(`INSERT INTO lyrics (project_id,body,source,rights_note,reviewed) VALUES ($1,$2,$3,$4,true) ON CONFLICT (project_id) DO UPDATE SET body=$2, source=$3, rights_note=$4, reviewed=true, version=lyrics.version+$6, updated_at=now() WHERE lyrics.version=$5 RETURNING version`, [p.id, b.body, b.source, b.rightsNote || null, b.version, bump]);

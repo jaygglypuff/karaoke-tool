@@ -10,7 +10,9 @@ const secs = (m: string, s: string, f?: string) => +m * 60 + +s + (f ? +f / 10 *
 /** A part without singing. `at` is the number of sung lines before it. */
 export interface Cue { text: string; at: number; start?: number; /** Only shown when there really is a break: "[Intro]" may also stand above sung words. */ soft?: boolean }
 const BREAK = '(?:(?:guitar|piano|sax|saxophone|drums?|bass|violin|strings?|flute|trumpet|organ|synth|keyboard|harmonica|long|short|musical|music|instrumental|dance|beat) )?(?:intro|outro|instrumental|interlude|solo|break|drop)(?: \\d+)?', isBreak = new RegExp(`^${BREAK}$`, 'i'), isSung = /^(?:verse|chorus|pre-?\s?chorus|post-?\s?chorus|bridge|hook|refrain|rap|vamp|tag|coro|koro|verso|estribillo)\b/i;
-/** Names of parts in which nobody sings. */
+/** The usual names of parts in which nobody sings. */
+export const BREAKS = ['Intro', 'Instrumental', 'Interlude', 'Solo', 'Break', 'Outro'];
+/** Whether a name is that of a part in which nobody sings. */
 export const soundsLikeBreak = (name: string) => isBreak.test(name.trim());
 /** "Interlude" on a line of its own, with or without brackets. Words like "Break" alone may just as well be sung, so those need brackets. */
 const loneBreak = (line: string): string | null => { const inner = line.replace(/^[\s(*_~♪♫–—-]+|[\s)*_~♪♫–—.:-]+$/g, ''), wrapped = inner !== line.trim(); return soundsLikeBreak(inner) && (wrapped || /^(?:intro|outro|interlude|instrumental)$|\s(?:solo|interlude|break)$/i.test(inner)) ? inner : null; };
@@ -115,10 +117,32 @@ export const round = (n: number) => Math.round(n * 1000) / 1000;
 /** Move or stretch a line and carry its words along proportionally. */
 export function retime(l: Line, start: number, end: number): Line {
   start = Math.max(0, start); end = Math.max(start + 0.1, end);
+  if (l.cue) return { ...l, start: round(start), end: round(end), words: [], origin: 'manual', confidence: 1 };
   if (l.start === null || l.end === null || !l.words.length) return { ...l, start: round(start), end: round(end), words: spreadWords(l.text, start, end), origin: 'manual', confidence: 1 };
   const k = (end - start) / Math.max(0.001, l.end - l.start), s0 = l.start;
   return { ...l, start: round(start), end: round(end), origin: 'manual', confidence: 1, words: l.words.map((w) => ({ ...w, start: round(start + (w.start - s0) * k), end: round(start + (w.end - s0) * k) })) };
 }
+/** A part without singing, added by hand. It lasts until something else begins; inside another marker it takes over from there. */
+export function addMarker(lines: Line[], text: string, at: number, duration: number): { lines: Line[]; id: string } {
+  const sung = lines.find((l) => !l.cue && l.start !== null && l.start <= at && l.end! > at), from = Math.min(sung ? sung.end! : at, duration - 0.5), to = Math.min(duration, ...lines.filter((l) => l.start !== null && l.start > from).map((l) => l.start!)), id = newId();
+  return { id, lines: insert(endMarker(lines, from), { id, text, start: round(from), end: round(Math.max(to, from + 0.5)), words: [], cue: true, origin: 'manual', confidence: 1 }) };
+}
+/** A sung line, added by hand. It gets about as long as singing it takes. */
+export function addLine(lines: Line[], text: string, at: number, duration: number): { lines: Line[]; id: string } {
+  const from = Math.min(at, duration - 0.5), to = Math.min(duration, ...lines.filter((l) => l.start !== null && l.start > from).map((l) => l.start!)), end = Math.max(from + 0.5, Math.min(to, from + Math.max(1.2, lineWeight(text) * 0.4))), id = newId();
+  return { id, lines: insert(endMarker(lines, from), { id, text, start: round(from), end: round(end), words: spreadWords(text, from, end), origin: 'manual', confidence: 1 }) };
+}
+/** Puts a line where the user tapped. What came before it makes room. */
+export function tapLine(lines: Line[], id: string, t: number, duration: number): { lines: Line[]; next: string | null } {
+  const k = lines.findIndex((l) => l.id === id), l = lines[k]; if (!l) return { lines, next: null }; const long = Math.max(0.6, (l.end ?? 0) - (l.start ?? 0) || 3), before = lines.slice(0, k).findLastIndex((x) => !x.cue);
+  return { next: lines.slice(k + 1).find((x) => !x.cue)?.id ?? null, lines: lines.flatMap((x, i) => {
+    if (i === k) return [retime(x, t, Math.min(duration, t + long))]; if (x.start === null || i > k || i < before || x.end! <= t - 0.05) return [x];
+    return x.cue ? (x.start > t - 0.5 ? [] : [retime(x, x.start, t)]) : [retime(x, x.start, Math.max(x.start + 0.1, t - 0.05))];
+  }) };
+}
+/** A marker ends where something else begins. One that has hardly begun by then gives way. */
+const endMarker = (lines: Line[], at: number) => lines.flatMap((l) => (!l.cue || l.start === null || l.start > at || l.end! <= at ? [l] : l.start > at - 0.5 ? [] : [retime(l, l.start, at)]));
+const insert = (lines: Line[], x: Line) => { const i = lines.findIndex((l) => l.start !== null && l.start > x.start!); return i < 0 ? [...lines, x] : [...lines.slice(0, i), x, ...lines.slice(i)]; };
 export function splitLine(l: Line, at: number): [Line, Line] | null {
   const words = splitWords(l.text);
   if (at <= 0 || at >= words.length) return null;

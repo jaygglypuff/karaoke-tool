@@ -2,7 +2,7 @@ import { one, q, tx, insert, update, type Row, type Tx } from '../db.ts';
 import { emit, notify, UserError } from '../util.ts';
 import { NEEDS_YOU, type Status } from '../../shared/types.ts';
 import { defaultDesign, fullDesign, type Design } from '../../shared/design.ts';
-import { aceCaption } from '../../shared/arrange.ts';
+import { aceCaption } from '../../shared/style.ts';
 import { timingProblems } from '../../shared/lyrics.ts';
 import { aceAccount } from '../services/ace.ts';
 import { discard, enqueue, enqueueSplit, PIPELINE } from './queue.ts';

@@ -44,6 +44,11 @@ describe('changing what is known about a song', () => {
   });
 });
 
+test('words that Claude filled in are used once the user has read them', async () => {
+  const id = await add({ title: 'Dictated', artist: 'Test Artist' }); await c.post(`/api/projects/${id}/lyrics/draft`, { body: 'One line\nAnd one more' }); const { lyrics } = await c.project(id); expect(lyrics).toMatchObject({ source: 'claude', reviewed: false });
+  await c.put(`/api/projects/${id}/lyrics`, { body: lyrics.body, source: 'claude', rightsConfirmed: true, version: lyrics.version }); expect((await c.project(id)).lyrics).toMatchObject({ source: 'claude', reviewed: true, version: lyrics.version });
+});
+
 describe('looking a song up', () => {
   test('what is missing is filled in once, without holding the song up, and what the user wrote stays', async () => {
     s.net.catalogue = () => [found()]; Object.assign(s.net.brainz, { recordings: [{ id: 'rec-1', title: 'River Song', 'artist-credit': [{ name: 'Test Artist' }], length: 50_000 }], writers: { 'rec-1': [['composer', 'Ben Composer'], ['lyricist', 'Ana Writer'], ['composer', 'Ana Writer'], ['arranger', 'Not A Writer']] }, asked: 0 });

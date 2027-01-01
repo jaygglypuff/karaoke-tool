@@ -11,7 +11,8 @@ export interface Platform {
   /** Everything happens in this browser: there is no server, no cloud storage and no publishing. */
   local: boolean;
   request(method: string, path: string, body?: unknown): Promise<any>;
-  upload(path: string, file: File, onProgress?: (p: number) => void, fields?: Record<string, string>): Promise<any>;
+  /** One file, or several that belong together. */
+  upload(path: string, file: File | File[], onProgress?: (p: number) => void, fields?: Record<string, string>): Promise<any>;
   /** Reports every change; "hello" means some may have been missed. Returns how to stop. */
   live(on: (m: Change) => void): () => void;
   /** An address for an <audio>, <video> or <img> element. */
@@ -30,7 +31,7 @@ const server: Platform = {
   request: (method, path, body) => fetch(path, method === 'GET' ? {} : { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}) }).then((r) => read(r, method === 'GET' && path === '/api/me'), offline),
   /** fetch cannot report progress, so this uses XMLHttpRequest. */
   upload: (path, file, onProgress, fields = {}) => new Promise((ok, no) => {
-    const x = new XMLHttpRequest(), f = new FormData(); for (const [k, v] of Object.entries(fields)) f.append(k, v); f.append('file', file, file.name); x.open('POST', path);
+    const x = new XMLHttpRequest(), f = new FormData(); for (const [k, v] of Object.entries(fields)) f.append(k, v); for (const one of [file].flat()) f.append('file', one, one.name); x.open('POST', path);
     x.upload.onprogress = (e) => e.lengthComputable && onProgress?.(e.loaded / e.total); x.onerror = () => no(new ApiError('The upload was interrupted. Check your connection and try again.', 0));
     x.onload = () => { let j: any = null; try { j = JSON.parse(x.responseText); } catch { /* empty */ } x.status < 300 ? ok(j) : no(new ApiError(j?.error ?? 'The upload failed.', x.status, j?.code)); }; x.send(f);
   }),
@@ -51,7 +52,7 @@ export const useReachable = () => useSyncExternalStore((f) => { watching.add(f);
 export const installPlatform = (p: Platform) => { platform = p; };
 export const get = (p: string) => platform.request('GET', p), send = (method: string, p: string, body?: unknown) => platform.request(method, p, body);
 export const post = (p: string, b?: unknown) => send('POST', p, b), put = (p: string, b?: unknown) => send('PUT', p, b), patch = (p: string, b?: unknown) => send('PATCH', p, b), del = (p: string) => send('DELETE', p);
-export const upload = (path: string, file: File, onProgress?: (p: number) => void, fields?: Record<string, string>) => platform.upload(path, file, onProgress, fields);
+export const upload = (path: string, file: File | File[], onProgress?: (p: number) => void, fields?: Record<string, string>) => platform.upload(path, file, onProgress, fields);
 /** What one piece of work is called. The artifact version makes single songs only, so it says so. */
 export const noun = () => (platform.local ? 'song' : 'project'), Noun = () => (platform.local ? 'Song' : 'Project');
 export const fileUrl = (id: string) => platform.fileUrl(id);

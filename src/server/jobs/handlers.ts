@@ -44,6 +44,8 @@ export async function analyzeAsset(asset: Row): Promise<{ report: Report }> {
     return { report };
   });
 }
+/** What a recording that is only listened to looks like on the page. */
+const sketch = async (a: Row, file: string) => { await q(`INSERT INTO analyses (asset_id,project_id,report,features) VALUES ($1,$2,'{}',$3) ON CONFLICT DO NOTHING`, [a.id, a.project_id, JSON.stringify({ peaks: peaks(await decode(file)) })]); };
 async function ace(c: Ctx, p: Row, purpose: string, refId: string, asset: Row, capability: Capability, params: object = {}) {
   const acc = await aceAccount(p.user_id);
   if (!acc) throw new FatalError('No ACE Music API key is set. Add one in Settings, then retry.');
@@ -147,6 +149,7 @@ export const handlers: Record<string, Handler> = {
         const i = await identifyAudio(song!), copy = i.ext === '.mp3' ? song! : (await local(cv.sung_asset_id))!;
         now = { qc: await qualityCheck(song!, expected, [], { words: 0 }), duration_sec: i.duration, split_by: null, mp3_asset_id: await keep('instrumental', copy, `${base}.mp3`, 'audio/mpeg', i.duration), lossless_asset_id: ['.wav', '.flac'].includes(i.ext) ? await keep('instrumental', song!, base + i.ext, i.mime, i.duration) : null, voice_asset_id: null, sung_asset_id: null };
       }
+      const remade = now.sung_asset_id !== cv.sung_asset_id && made.find((a) => a.id === now.sung_asset_id); if (remade && r && 'song' in r) await sketch(remade, r.song!);
       const { stems: _s, assetId: _a, ...rest } = cv.import ?? {}, done = await inTx(async (t) => {
         const x = await one('SELECT status, import FROM covers WHERE id=$1 FOR UPDATE', [cv.id], t); if (x?.status !== 'splitting' || JSON.stringify(x.import) !== JSON.stringify(cv.import)) return null; // other files were handed in meanwhile
         const cov = (await update('covers', cv.id, { ...now, status: 'ready', error: null, import: cv.import && rest }, t))!; await fillWords(cov, t); if (again) await q(`UPDATE renders SET status='superseded' WHERE cover_id=$1 AND status='done'`, [cv.id], t);
@@ -252,7 +255,7 @@ async function importCover(c: Ctx, p: Row, cv: Row) {
     const raw = held ? await toLocal(held, dir) : join(dir, 'in'); if (!held) { if (!cv.import.url) throw new FatalError('The file for this version is gone. Add it again.'); await fetchTo(cv.import.url, raw); }
     const i = await identifyAudio(raw), copy = join(dir, 'sung.mp3'), meta = { coverId: cv.id, version: cv.version_no }, save = (kind: string, file: string, filename: string, mime: string) => saveAsset({ userId: p.user_id, projectId: p.id, kind, file, filename, mime, duration: i.duration, meta }); await c.say(0.5, 'Making a copy to listen to');
     let words = await wordsIn(raw); for (let n = 1; link && !words && n <= 3; n++) try { words = await wordsAt(link); break; } catch { await new Promise((r) => setTimeout(r, 1000 * n)); } // the song is worth more than its words: without them it still goes on
-    await ffmpeg(['-loglevel', 'error', '-y', '-i', raw, '-vn', '-map_metadata', '-1', '-c:a', 'libmp3lame', '-b:a', '320k', copy]); const kept = held ?? (await save('import', raw, `import${i.ext}`, i.mime)), sung = await save('sung', copy, `${sungName((await songOf(p)) as any, cv.version_no)}.mp3`, 'audio/mpeg');
+    await ffmpeg(['-loglevel', 'error', '-y', '-i', raw, '-vn', '-map_metadata', '-1', '-c:a', 'libmp3lame', '-b:a', '320k', copy]); const kept = held ?? (await save('import', raw, `import${i.ext}`, i.mime)), sung = await save('sung', copy, `${sungName((await songOf(p)) as any, cv.version_no)}.mp3`, 'audio/mpeg'); await sketch(sung, copy);
     await inTx(async (t) => { const now = (await update('covers', cv.id, { status: 'splitting', sung_asset_id: sung.id, words: words || null, duration_sec: i.duration, import: { ...cv.import, assetId: kept.id } }, t))!; await fillWords(now, t); await enqueueSplit(p, cv.id, (await one('SELECT cover_id FROM projects WHERE id=$1', [p.id], t))!.cover_id !== cv.id, t); });
   });
 }

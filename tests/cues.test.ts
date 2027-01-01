@@ -1,6 +1,6 @@
 /** Names for the parts without singing: read from the lyrics, found in long breaks, drawn, exported, and kept when the words are timed again. */
 import { describe, expect, test } from 'vitest';
-import { keepCues, placeCues, readLyrics, parseLyrics, soundsLikeBreak, timingProblems, toLrc, toSrt, sungWords, withParts } from '../src/shared/lyrics.ts';
+import { addLine, addMarker, keepCues, placeCues, readLyrics, parseLyrics, retime, soundsLikeBreak, spreadWords, tapLine, timingProblems, toLrc, toSrt, sungWords, withParts } from '../src/shared/lyrics.ts';
 import { paginate } from '../src/shared/karaoke.ts';
 import { timeOnVoice } from '../src/shared/align.ts';
 import { readId3 } from '../src/shared/id3.ts';
@@ -46,6 +46,29 @@ describe('markers in the timing', () => {
   test('a marker has a screen to itself and never covers words', () => {
     const r = placeCues(sung, [{ text: 'Solo', at: 2 }], 40), p = paginate(r, 3, 2), solo = p.find((x) => x.lines[0].text === 'Solo')!; expect(solo.lines).toHaveLength(1); const i = p.indexOf(solo); expect(solo.from).toBeGreaterThanOrEqual(p[i - 1].until); expect(solo.until).toBeLessThanOrEqual(p[i + 1].from + 0.001); expect(p[i + 1].from).toBeCloseTo(28, 1); expect(p[i + 1].gapBefore).toBeGreaterThan(5);
     expect(p.find((x) => x.lines[0].text === 'One')!.lines.map((l) => l.text)).toEqual(['One', 'Two']);
+  });
+});
+
+describe('changing the timing by hand', () => {
+  const at = (text: string, start: number, end: number, cue = false): Line => ({ id: text, text, start, end, words: cue ? [] : spreadWords(text, start, end), ...(cue ? { cue } : {}), origin: 'voice', confidence: 1 }), look = (ls: Line[]) => ls.map((l) => [l.text, l.start, l.end]);
+  const song = [at('One two', 10, 14), at('Three four', 30, 34)];
+  test('a marker added in a break fills the rest of it, and one added while somebody sings waits for the line to end', () => {
+    const a = addMarker(song, 'Interlude', 16, 60); expect(look(a.lines)).toEqual([['One two', 10, 14], ['Interlude', 16, 30], ['Three four', 30, 34]]); expect(a.lines[1]).toMatchObject({ id: a.id, cue: true, words: [], origin: 'manual' });
+    expect(look(addMarker(song, 'Solo', 12, 60).lines)[1]).toEqual(['Solo', 14, 30]); expect(look(addMarker(song, 'Outro', 50, 60).lines).at(-1)).toEqual(['Outro', 50, 60]); expect(look(addMarker(song, 'Outro', 59.9, 60).lines).at(-1)).toEqual(['Outro', 59.5, 60]); expect(look(addMarker([], 'Intro', 0, 60).lines)).toEqual([['Intro', 0, 60]]);
+  });
+  test('a marker added inside another one takes over from there', () => expect(look(addMarker([...song.slice(0, 1), at('Instrumental', 14, 30, true), song[1]], 'Guitar solo', 22, 60).lines)).toEqual([['One two', 10, 14], ['Instrumental', 14, 22], ['Guitar solo', 22, 30], ['Three four', 30, 34]]));
+  test('whatever is added inside a marker ends it there, and takes its place if it has hardly begun', () => {
+    const ls = [song[0], at('Instrumental', 14, 30, true), song[1]]; expect(look(addMarker(ls, 'Guitar solo', 14.2, 60).lines)).toEqual([['One two', 10, 14], ['Guitar solo', 14.2, 30], ['Three four', 30, 34]]); expect(look(addMarker(ls, 'Guitar solo', 14, 60).lines)[1]).toEqual(['Guitar solo', 14, 30]);
+    expect(look(addLine(ls, 'New', 20, 60).lines)).toEqual([['One two', 10, 14], ['Instrumental', 14, 20], ['New', 20, 21.2], ['Three four', 30, 34]]); expect(look(addLine(ls, 'New', 14.3, 60).lines)).toEqual([['One two', 10, 14], ['New', 14.3, 15.5], ['Three four', 30, 34]]);
+  });
+  test('a line added by hand gets as long as it needs, but not into the next one', () => {
+    const a = addLine(song, 'Somebody sings this', 20, 60), l = a.lines[1]; expect(l).toMatchObject({ id: a.id, text: 'Somebody sings this', start: 20, origin: 'manual' }); expect(l.cue).toBeUndefined(); expect(l.end).toBeGreaterThan(21); expect(l.end).toBeLessThan(25); expect(l.words.map((w) => w.text)).toEqual(['Somebody', 'sings', 'this']); expect(l.words.at(-1)!.end).toBeCloseTo(l.end!, 2);
+    expect(addLine(song, 'Somebody sings this', 29, 60).lines[1].end).toBe(30); const open = { ...at('Not placed yet', 0, 1), start: null, end: null }; expect(addLine([song[0], open, song[1]], 'New', 20, 60).lines.map((x) => x.text)).toEqual(['One two', 'Not placed yet', 'New', 'Three four']); // lines without a time stay where they are
+  });
+  test('moving a marker never gives it words', () => expect(retime(at('Interlude', 14, 30, true), 15, 28)).toMatchObject({ start: 15, end: 28, words: [], cue: true, origin: 'manual' }));
+  test('tapping along goes from sung line to sung line, and the marker between them ends there', () => {
+    const ls = [song[0], at('Interlude', 14, 30, true), song[1]], a = tapLine(ls, 'Three four', 27, 60); expect(look(a.lines)).toEqual([['One two', 10, 14], ['Interlude', 14, 27], ['Three four', 27, 31]]); expect(a.next).toBeNull(); const b = tapLine(ls, 'One two', 9, 60); expect(b.next).toBe('Three four'); expect(look(b.lines)[0]).toEqual(['One two', 9, 13]);
+    expect(look(tapLine(ls, 'Three four', 13, 60).lines)).toEqual([['One two', 10, 12.95], ['Three four', 13, 17]]); // no room is left for the marker
   });
 });
 

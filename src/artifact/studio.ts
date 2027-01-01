@@ -1,7 +1,8 @@
 /** Answers the calls the screens make, inside the browser: same addresses, same rules and same words as src/server/routes. */
 import { z, ZodError } from 'zod';
 import { ApiError, refresh, toast, type Platform } from '../web/api.ts';
-import { aceCaption, arrangeByRule, STYLES, type ArrangeInput } from '../shared/arrange.ts';
+import { arrangeByRule, STYLES, type ArrangeInput } from '../shared/arrange.ts';
+import { aceCaption } from '../shared/style.ts';
 import { onlyWith, TEMPLATES } from '../shared/design.ts';
 import { parseLyrics, timingProblems, toLrc, toSrt } from '../shared/lyrics.ts';
 import { safeName, withoutExt } from '../shared/names.ts';
@@ -15,7 +16,7 @@ import { change, progressOf } from './jobs.ts';
 import { addCover, addPrompt, advance, announce, coverOf, designOf, enqueue, newSong, now, retry, startVideo, title, uid } from './rules.ts';
 import { addSong, allSongs, clear, dropFile, dropSong, edit, editLists, expose, fileUrl, getFile, getLists, getSong, has, lasting, listen, mark, missing, putFile, takeBack, type Asset, type Job, type Song } from './store.ts';
 
-interface Ask { p: string[]; q: URLSearchParams; body: any; file?: File; fields?: Record<string, string> }
+interface Ask { p: string[]; q: URLSearchParams; body: any; file?: File; /** All files of one upload. */ files?: File[]; fields?: Record<string, string> }
 const routes: { method: string; at: RegExp; run: (a: Ask) => unknown }[] = [], on = (method: string, path: string, run: (a: Ask) => unknown) => { routes.push({ method, at: new RegExp(`^${path.replace(/\./g, '\\.').replace(/:\w+/g, '([^/]+)')}$`), run }); };
 const song = (id: string): Song => { const s = getSong(id); if (!s) throw missing(); return s; }, no = (m: string, status = 400, code?: string): never => { throw new ApiError(m, status, code); };
 const Input = z.object({ title: z.string().trim().min(1, 'Enter a song title.').max(200), artist: z.string().trim().max(200).default(''), album: z.string().trim().max(200).nullish(), year: z.number().int().min(1000).max(2100).nullish(), version: z.string().trim().max(100).nullish(), genre: z.string().max(80).nullish() });
@@ -157,7 +158,7 @@ export function createStudio(e: Engine): Platform {
   };
   return {
     local: true, fileUrl, request: (method, path, body) => run(method, path, { body }),
-    async upload(path, file, onProgress, fields) { onProgress?.(0.3); const r = await run('POST', path, { file, fields }); onProgress?.(1); return r; },
+    async upload(path, file, onProgress, fields) { onProgress?.(0.3); const r = await run('POST', path, { file: [file].flat()[0], files: [file].flat(), fields }); onProgress?.(1); return r; },
     live(tell) { void refresh('/api/status'); return listen((m) => { if (m.t === 'lists') { tell({ t: 'notifications' }); void refresh('/api/me', '/api/status', '/api/templates', '/api/assets'); } else tell({ t: 'project', id: m.id }); }); }, // the account may have answered before this screen was listening
     async save(path) { for (const [r, make] of kept) { const m = path.match(r); if (m) { const { name, file } = await make(m[1]); if ((await save(name, file)) === 'zipped') toast('Saved inside a ZIP, because Claude does not hand out this kind of file on its own'); return; } } no('This file is not in this browser.', 404); },
   };
