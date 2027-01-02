@@ -1,5 +1,8 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { notifyManager, QueryClient, useMutation, useQuery } from '@tanstack/react-query';
+import { Final } from '../shared/final.ts';
+import { NOT_A_RECORDING } from '../shared/pcm.ts';
+import { unwrap } from '../shared/unwrap.ts';
 
 export class ApiError extends Error { constructor(message: string, public status: number, public code?: string) { super(message); } }
 /** Nothing waits silently for a connection: on the web the user is told, and the artifact version needs none. */
@@ -53,6 +56,11 @@ export const installPlatform = (p: Platform) => { platform = p; };
 export const get = (p: string) => platform.request('GET', p), send = (method: string, p: string, body?: unknown) => platform.request(method, p, body);
 export const post = (p: string, b?: unknown) => send('POST', p, b), put = (p: string, b?: unknown) => send('PUT', p, b), patch = (p: string, b?: unknown) => send('PATCH', p, b), del = (p: string) => send('DELETE', p);
 export const upload = (path: string, file: File | File[], onProgress?: (p: number) => void, fields?: Record<string, string>) => platform.upload(path, file, onProgress, fields);
+/** Sends a recording. A video can be a hundred times bigger than its sound, so only the sound is sent. If this browser cannot take it out, the video goes as it is, and the server does it. */
+export async function sendRecording(path: string, file: File, onProgress?: (p: number) => void): Promise<any> {
+  if (!platform.local && (/^video\//.test(file.type) || /\.(mp4|m4v|mov|webm|mkv)$/i.test(file.name))) try { const sound = await unwrap(await import('mediabunny'), file); if (sound) file = new File([sound], file.name); } catch (e) { if (e instanceof Final && e.message !== NOT_A_RECORDING) throw e; }
+  return upload(path, file, onProgress);
+}
 /** What one piece of work is called. The artifact version makes single songs only, so it says so. */
 export const noun = () => (platform.local ? 'song' : 'project'), Noun = () => (platform.local ? 'Song' : 'Project');
 export const fileUrl = (id: string) => platform.fileUrl(id);

@@ -49,6 +49,8 @@ const TIMER = { file: 'words.onnx', url: 'https://example.com/words.onnx', bytes
 export const timerFile = (text = 'TIMER') => new File([text], 'words.onnx');
 /** "Audio" that says what it is: its kind, its length and a name. */
 export const audio = (ext: string, seconds: number, name: string, file = `${name}.${ext}`) => new File([`AUDIO|${ext}|${seconds}|${name}`], file, { type: '' });
+/** A "video": its sound is what counts. */
+export const film = (seconds: number, name: string, file = `${name}.mp4`) => new File([`VIDEO|${seconds}|${name}`], file);
 /** What ACE Music hands out: the song with its singer, whose MP3 carries the words, and the two files of its split. Each take has a sound of its own. */
 export const HEARD = '[Verse]\nMorning light is moving\nOver silver water\n\n[Chorus]\nGolden rivers carry home', SECONDS = 40;
 export const sung = (take: number, o: { words?: string; name?: string; ext?: string } = {}) => { const ext = o.ext ?? 'mp3', body = Buffer.from(`AUDIO|${ext}|${SECONDS}|take${take}:song`); return new File([ext === 'mp3' ? new Uint8Array(tagged(body, { title: 'River Song', comment: 'Made with ACE Music; id=so_0123abcd', lyrics: o.words ?? HEARD })) : new Uint8Array(body)], o.name ?? `River Song (${take}).${ext}`); };
@@ -68,6 +70,8 @@ export const standIn = (o: Partial<Engine> = {}): Engine => {
   return {
     async identify(f) { const a = await read(f); return { ext: `.${a.ext}`, mime: MIME[a.ext], duration: a.sec, codec: a.ext, sampleRate: 44100, channels: 2 }; }, async picture() { return { mime: 'image/png', still: true, duration: null, width: 10, height: 10 }; },
     async study(f) { return studied((await read(f)).sec); }, async inspect(f) { return { ...studied((await read(f)).sec), qc: { verdict: 'pass', checks: [] } }; },
+    async soundOf(f) { const [k, sec, name] = (await f.text()).split('|'); return k === 'VIDEO' ? new Blob([`AUDIO|mp3|${sec}|${name} sound ${crypto.randomUUID()}`]) : null; },
+    async lift() { return 0; }, async raise(f, dB) { const a = await read(f), b = (ext: string) => new Blob([`AUDIO|${ext}|${a.sec}|${a.name} +${dB} dB`]); return { mp3: b('mp3'), wav: a.ext === 'mp3' ? null : b('wav') }; },
     async toMp3(f) { const a = await read(f); return new Blob([`AUDIO|mp3|${a.sec}|${a.name} copy ${crypto.randomUUID()}`]); }, // never twice the same bytes, like a real encoder on another machine
     async synchronize(i) { return { lines: parseLyrics(i.lyrics).map((l, n) => ({ id: crypto.randomUUID(), text: l.text, section: l.section, start: 5 + n * 4, end: 8 + n * 4, words: spreadWords(l.text, 5 + n * 4, 8 + n * 4), origin: 'estimated' as const, confidence: 0.5 })), method: 'stand-in', confidence: 0.5 }; },
     timer: TIMER, async sound(f) { return soundOf((await read(f)).name); },

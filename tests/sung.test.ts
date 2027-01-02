@@ -6,6 +6,7 @@ import { buffer } from 'node:stream/consumers';
 import { join } from 'node:path';
 import yazl from 'yazl';
 import { readId3 } from '../src/shared/id3.ts';
+import { measure } from '../src/shared/measure.ts';
 import { phrase, type Sung } from './support/singer.ts';
 import { Client, RIGHTS, startStudio, until, type Studio } from './support/studio.ts';
 import { makeSong, writeWav } from './support/synth.ts';
@@ -29,6 +30,8 @@ const pcm = (b: Buffer, rate = 44100) => { const f = join(s.dir, `p${++n}`); wri
 const file = async (id: string) => Buffer.from(await (await c.raw('GET', `/api/assets/${id}/file`)).arrayBuffer());
 /** How loud one tone is, in dB. */
 const tone = (x: Float32Array, hz: number, from: number, to: number) => { let a = 0, b = 0; for (let i = Math.round(from * 44100); i < to * 44100; i++) { a += x[i] * Math.sin((2 * Math.PI * hz * i) / 44100); b += x[i] * Math.cos((2 * Math.PI * hz * i) / 44100); } return 20 * Math.log10((2 * Math.hypot(a, b)) / ((to - from) * 44100) + 1e-9); };
+/** How much louder one of two takes of the same sound is, as a factor. */
+const over = (x: Float32Array, y: Float32Array) => { let a = 0, b = 0; for (let i = 0; i < Math.min(x.length, y.length); i++) { a += x[i] * y[i]; b += y[i] ** 2; } return a / b; }, loud = (x: Float32Array) => measure([x], 44100).integrated;
 const M = 1000 + 100 * 12, voiceIn = (x: Float32Array) => tone(x, M, 7.52, 7.56); // the letter m of "moving"
 const song = async (title: string, more = {}) => { const { id } = await c.post('/api/projects', { song: { title, artist: 'Test Artist' }, confirmed: true, rights: RIGHTS, ...more }); await c.upload(`/api/projects/${id}/source`, source, 'mine.wav'); await c.reach(id, 'awaiting_cover'); return id as string; };
 const send = (path: string, files: [string, Buffer][], fields: Record<string, string> = {}) => { const f = new FormData(); for (const [k, v] of Object.entries(fields)) f.append(k, v); for (const [name, b] of files) f.append('file', new Blob([new Uint8Array(b)]), name); return c.call('POST', path, f); };
@@ -42,7 +45,8 @@ describe('a sung cover', () => {
     id = await song('River Song'); const url = host('/one.wav', sung, 'audio/wav', 4000), { versions } = await c.post(`/api/projects/${id}/covers/import`, { urls: [url, host('/two.wav', sung)], lyricsUrl: host('/one.mp3', mp3, 'audio/mpeg'), uploadId: 'so_77aa' }); expect(versions).toEqual([1, 2]);
     await until('the recording to be fetched', async () => ['splitting', 'ready'].includes((await version(id, 1)).status)); s.net.files.delete('/93.184.216.34/one.wav'); // from here on the link is not needed any more
     const p = await c.reach(id, 'awaiting_review'), cv = p.covers.find((x: any) => x.version_no === 1); expect(cv).toMatchObject({ id: p.cover_id, status: 'ready', split_by: 'studio' });
-    const a = pcm(sung), m = pcm(await file(cv.lossless_asset_id)); expect(m.length).toBe(a.length); expect(voiceIn(a)).toBeGreaterThan(-16); expect(voiceIn(m)).toBeLessThan(-40); expect(Math.abs(tone(m, 131, 0.2, 1.8) - tone(a, 131, 0.2, 1.8))).toBeLessThan(0.5); expect(cv.duration_sec).toBeCloseTo(SECONDS, 1);
+    const a = pcm(sung), m = pcm(await file(cv.lossless_asset_id)); expect(m.length).toBe(a.length); expect(voiceIn(a)).toBeGreaterThan(-16); expect(voiceIn(m)).toBeLessThan(-40); expect(cv.duration_sec).toBeCloseTo(SECONDS, 1);
+    const up = tone(m, 131, 0.2, 1.8) - tone(a, 131, 0.2, 1.8); expect(up).toBeGreaterThan(1); expect(Math.abs(loud(m) - loud(a))).toBeLessThan(1); expect(Math.abs(Number(check(cv, 'loudness').detail.match(/Raised by ([\d.]+) dB/)?.[1]) - up)).toBeLessThan(0.3); expect(check(cv, 'peak').status).toBe('pass'); // without the voice it would be softer
     expect(voiceIn(pcm(await file(cv.sung_asset_id)))).toBeGreaterThan(-16); expect(check(cv, 'instrumental').status).toBe('pass'); expect(p.lyrics).toMatchObject({ body: TEXT, source: 'sung', reviewed: false }); expect(cv.words).toBe(TEXT); expect(p.source.meta.aceId).toBe('so_77aa');
     const name = (await c.raw('GET', `/api/assets/${cv.sung_asset_id}/file?download`)).headers.get('content-disposition'); expect(name).toContain('Test Artist - River Song - Sung Cover.mp3'); expect(readId3(await file((await version(id, 1)).sung_asset_id))).toEqual({}); // ACE Music writes the account's name into its files
     for (const a of [cv.sung_asset_id, cv.mp3_asset_id]) expect(Math.max(...p.analyses[a].peaks)).toBeGreaterThan(0.1); expect(p.analyses[p.covers[0].sung_asset_id].peaks.length).toBeGreaterThan(100); // both can be seen, and the second one can be listened to while its singer is being taken out
@@ -56,11 +60,11 @@ describe('a sung cover', () => {
   test("ACE Music's own two files take the place of what the studio made", async () => {
     const before = await version(id, 1), quiet = ff(band, ['-af', 'volume=0.8']); await s.db.query(`INSERT INTO renders (project_id,cover_id,spec,status) VALUES ($1,$2,'{}','done')`, [id, before.id]);
     await send(`/api/projects/${id}/covers/import`, [['River Song (Vocal).wav', singer], ['River Song (Instrumental).wav', quiet]], { cover: before.id }); const cv = await ready(id, 1, 'stems'), a = pcm(quiet), m = pcm(await file(cv.lossless_asset_id));
-    expect(m.length).toBe(a.length); for (const i of [44100, 400_000, 900_000]) expect(m[i]).toBeCloseTo(a[i], 3); expect(cv.approved_at).toBeTruthy(); expect(check(cv, 'instrumental').status).toBe('pass'); expect((await c.project(id)).covers).toHaveLength(2);
+    expect(m.length).toBe(a.length); const up = over(m, a); expect(20 * Math.log10(up)).toBeGreaterThan(1); for (const i of [44100, 400_000, 900_000]) expect(m[i] / up).toBeCloseTo(a[i], 2); expect(Math.abs(loud(m) - loud(pcm(sung)))).toBeLessThan(1); expect(cv.approved_at).toBeTruthy(); expect(check(cv, 'instrumental').status).toBe('pass'); expect((await c.project(id)).covers).toHaveLength(2);
     const p = await c.reach(id, 'ready_to_render'); onTheVoice(p.sync.lines); expect(p.renders[0].status).toBe('superseded'); expect((await s.db.query(`SELECT count(*)::int n FROM assets WHERE id=ANY($1)`, [[before.mp3_asset_id, before.lossless_asset_id, before.voice_asset_id]])).rows[0].n).toBe(0);
   });
   test('the instrumental alone is enough, is moved into step, and finds its version by itself', async () => {
-    const late = ff(band, ['-af', 'adelay=60:all=1']); await send(`/api/projects/${id}/covers/import`, [['Instrumental.wav', late]], { cover: (await version(id, 2)).id }); const cv = await ready(id, 2, 'stems'), a = pcm(band), m = pcm(await file(cv.lossless_asset_id)); expect(m.length).toBe(a.length); let d = 0, e = 0; for (let i = 50_000; i < 900_000; i++) { d += (m[i] - a[i]) ** 2; e += a[i] ** 2; } expect(10 * Math.log10(d / e)).toBeLessThan(-25);
+    const late = ff(band, ['-af', 'adelay=60:all=1']); await send(`/api/projects/${id}/covers/import`, [['Instrumental.wav', late]], { cover: (await version(id, 2)).id }); const cv = await ready(id, 2, 'stems'), a = pcm(band), m = pcm(await file(cv.lossless_asset_id)); expect(m.length).toBe(a.length); let d = 0, e = 0; const up = over(m, a); for (let i = 50_000; i < 900_000; i++) { d += (m[i] / up - a[i]) ** 2; e += a[i] ** 2; } expect(10 * Math.log10(d / e)).toBeLessThan(-25);
     const before = (await c.project(id)).covers.length; expect(await send(`/api/projects/${id}/covers/import`, [['no vocals.wav', band]])).toEqual({ versions: [1] }); expect((await c.project(id)).covers).toHaveLength(before);
   });
   test('files of another version are refused, and nothing changes', async () => {
@@ -75,10 +79,10 @@ describe('other ways in', () => {
   });
   test('the song with its two files at once, as a ZIP, needs no work by the studio', async () => {
     const id = await song('All At Once'), z = new yazl.ZipFile(); z.addBuffer(sung, 'All At Once/All At Once.wav'); z.addBuffer(singer, 'All At Once/All At Once - Vocals.wav'); z.addBuffer(band, 'All At Once/All At Once - Instrumental.wav'); z.addBuffer(Buffer.from('hello'), 'All At Once/readme.txt'); z.end(); const zip = await buffer(z.outputStream);
-    expect(await send(`/api/projects/${id}/covers/import`, [['stems.zip', zip]])).toEqual({ versions: [1] }); const cv = await ready(id, 1); expect(cv.split_by).toBe('stems'); expect(voiceIn(pcm(await file(cv.sung_asset_id)))).toBeGreaterThan(-16); expect(voiceIn(pcm(await file(cv.mp3_asset_id)))).toBeCloseTo(voiceIn(pcm(band)), 0);
+    expect(await send(`/api/projects/${id}/covers/import`, [['stems.zip', zip]])).toEqual({ versions: [1] }); const cv = await ready(id, 1); expect(cv.split_by).toBe('stems'); expect(voiceIn(pcm(await file(cv.sung_asset_id)))).toBeGreaterThan(-16); const m = pcm(await file(cv.mp3_asset_id)), b = pcm(band); expect(voiceIn(m) - 20 * Math.log10(over(m, b))).toBeCloseTo(voiceIn(b), 0); expect(Math.abs(loud(m) - loud(pcm(sung)))).toBeLessThan(1);
   });
   test('the two files alone make a version, whatever they are called, and together they are the sung one', async () => {
-    const id = await song('Only Two Files'); await send(`/api/projects/${id}/covers/import`, [['track a.wav', band], ['track b.wav', singer]]); const cv = await ready(id, 1), both = pcm(await file(cv.sung_asset_id)); expect(cv.split_by).toBe('stems'); expect(voiceIn(both)).toBeGreaterThan(-16); expect(tone(both, 131, 0.2, 1.8)).toBeGreaterThan(-25); expect(voiceIn(pcm(await file(cv.mp3_asset_id)))).toBeCloseTo(voiceIn(pcm(band)), 0);
+    const id = await song('Only Two Files'); await send(`/api/projects/${id}/covers/import`, [['track a.wav', band], ['track b.wav', singer]]); const cv = await ready(id, 1), both = pcm(await file(cv.sung_asset_id)); expect(cv.split_by).toBe('stems'); expect(voiceIn(both)).toBeGreaterThan(-16); expect(tone(both, 131, 0.2, 1.8)).toBeGreaterThan(-25); const m = pcm(await file(cv.mp3_asset_id)), b = pcm(band); expect(voiceIn(m) - 20 * Math.log10(over(m, b))).toBeCloseTo(voiceIn(b), 0); expect(Math.abs(loud(m) - loud(pcm(sung)))).toBeLessThan(1);
   });
   test('the song and its instrumental are enough to time the words on the singer', async () => {
     const id = await song('No Vocal File'), x = withSolo(SECONDS, WORDS), one = make('solo.wav', (f) => writeWav(f, x.song.L, x.song.R)), two = make('solo-music.wav', (f) => writeWav(f, x.music.L, x.music.R)); await c.put(`/api/projects/${id}/lyrics`, { body: TEXT, rightsConfirmed: true, version: 0 });

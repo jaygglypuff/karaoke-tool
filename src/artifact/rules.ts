@@ -87,7 +87,7 @@ export function exchange(s: Song, no: number, { music, voice, words }: Handed & 
 export function dropNext(s: Song, c: Cover) { if (c.next) for (const id of [c.next.assetId, c.next.voiceId]) if (id) delete s.assets[id]; delete c.next; }
 export const byHand = (y?: Sync) => !!y?.method.startsWith('Edited');
 /** The music of a version has been found good: `music` is what it is now. Whatever was made with other music before is made again, except what a person did by hand. */
-export function musicReady(s: Song, c: Cover, music: Pick<Cover, 'mp3_asset_id' | 'lossless_asset_id' | 'duration_sec' | 'qc'>) {
+export function musicReady(s: Song, c: Cover, music: Pick<Cover, 'mp3_asset_id' | 'lossless_asset_id' | 'duration_sec' | 'qc' | 'lift'>) {
   const had = filesOf(c), old = c.mp3_asset_id ? s.assets[c.mp3_asset_id] : null, y = s.syncs[c.id], late = (id: string | null) => s.assets[id ?? '']?.meta.late ?? 0, from = late(c.mp3_asset_id), given = c.import?.assetId, next = c.next; Object.assign(c, music, { status: 'ready', error: null });
   if (next) {
     if (old && !c.sung_asset_id && !c.split_by) { c.sung_asset_id = old.id; Object.assign(old, { kind: 'sung', filename: sungName(s.song, c.version_no) + ext(old) }); } // handed in as an instrumental, but something could be taken out of it

@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { grade, unreadable, type Measured } from '../../shared/quality.ts';
 import type { Qc } from '../../shared/types.ts';
-import { clock, lengthProblem, NOT_AUDIO, RATE } from '../../shared/pcm.ts';
+import { clock, lengthProblem, NO_SOUND, NOT_A_RECORDING, NOT_AUDIO, RATE } from '../../shared/pcm.ts';
 import { FatalError, UserError } from '../util.ts';
 export { clock };
 
@@ -44,12 +44,19 @@ const AUDIO: [RegExp, string, string][] = [
   [/^mp3$/, '.mp3', 'audio/mpeg'], [/wav/, '.wav', 'audio/wav'], [/flac/, '.flac', 'audio/flac'], [/mov|mp4|m4a/, '.m4a', 'audio/mp4'], [/ogg/, '.ogg', 'audio/ogg'], [/^aac$/, '.aac', 'audio/aac'], [/aiff/, '.aiff', 'audio/aiff'],
 ];
 /** What the file really is, whatever its name says. */
-export async function identifyAudio(file: string): Promise<Probe & { ext: string; mime: string }> {
+export async function identifyAudio(file: string, otherwise = NOT_AUDIO): Promise<Probe & { ext: string; mime: string }> {
   const p = await probe(file);
   const m = AUDIO.find(([re]) => re.test(p.format));
-  if (!p.codec || p.hasVideo || !m) throw new UserError(NOT_AUDIO);
+  if (!p.codec || p.hasVideo || !m) throw new UserError(otherwise);
   const bad = lengthProblem(p.duration); if (bad) throw new UserError(bad);
   return { ...p, ext: m[1], mime: m[2] };
+}
+
+/** The file itself if it is a sound file. Of a video, or of sound that is wrapped like one, the sound alone as an MP3: without the picture, and without a word about where and when it was filmed. */
+export async function soundOf(file: string): Promise<string> {
+  const p = await probe(file), wrapped = /matroska|webm/.test(p.format); if (!p.hasVideo && !wrapped) return file;
+  if (!wrapped && !/mov|mp4/.test(p.format)) throw new UserError(NOT_A_RECORDING); if (!p.codec) throw new UserError(NO_SOUND); const bad = p.duration ? lengthProblem(p.duration) : null; if (bad) throw new UserError(bad); // before the work, not after it
+  const out = `${file}.mp3`; await ff([...SAFE, '-i', file, '-map', '0:a:0', '-vn', '-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1', '-ac', '2', '-c:a', 'libmp3lame', '-b:a', '320k', '-loglevel', 'error', out]); return out;
 }
 
 /** Interleaved stereo float PCM. */
@@ -76,7 +83,7 @@ export async function loudness(file: string): Promise<{ integrated: number; true
 }
 
 /** Measures a finished file with FFmpeg. What counts as a fault is decided in shared/quality.ts. */
-export async function qualityCheck(file: string, expected: number | null, warnings: string[] = [], about: Pick<Measured, 'sung' | 'words'> = {}): Promise<Qc> {
+export async function qualityCheck(file: string, expected: number | null, warnings: string[] = [], about: Pick<Measured, 'sung' | 'words' | 'raised'> = {}): Promise<Qc> {
   let p: Probe, errors: number;
   try {
     p = await probe(file); const { stderr } = await ff(['-v', 'error', ...SAFE, '-i', file, '-vn', '-f', 'null', '-']);

@@ -8,7 +8,7 @@ import type { Part } from '../../shared/parts.ts';
 import type { Laying, Listening, Sorting, Splitting, Timing, VoiceJob } from './voice-process.ts';
 
 interface Options { signal: AbortSignal; onProgress?: (p: number) => void }
-export interface Apart { /** The same take without the singer, lossless and as MP3. Exactly as long as the song. */ music: string; mp3: string; /** The singer alone, as the timer needs it. */ voice: string; /** Seconds of words that can still be heard in the music. */ left: number; duration: number }
+export interface Apart { /** The same take without the singer, lossless and as MP3. Exactly as long as the song. */ music: string; mp3: string; /** The singer alone, as the timer needs it. */ voice: string; /** Seconds of words that can still be heard in the music. */ left: number; /** By how many dB the music was made louder, so that it is as loud as the song. */ raised: number; duration: number }
 /** The same from the files of another program. `song` is both together, if the song itself was not there. */
 export type Laid = Omit<Apart, 'voice'> & { voice: string | null; song: string | null };
 

@@ -4,7 +4,9 @@ import { readFile } from 'node:fs/promises';
 import { setPriority } from 'node:os';
 import { join } from 'node:path';
 import { listen, LISTEN_RATE, timeOnVoice, type Recognizer } from '../../shared/align.ts';
+import { liftFor, raise } from '../../shared/level.ts';
 import { readLyrics } from '../../shared/lyrics.ts';
+import { integratedLoudness, truePeak } from '../../shared/measure.ts';
 import { COMPARE_RATE, sortFiles } from '../../shared/parts.ts';
 import { split, SPLIT_RATE, STRONG, type Stereo } from '../../shared/split.ts';
 import { shifted, singerOf } from '../../shared/take.ts';
@@ -32,25 +34,27 @@ const mono = async (file: string, rate = LISTEN_RATE) => { const x = await decod
 async function words(file: string, j: Listening, tell: (p: number) => void) { const r = await recognizer(j), h = await listen(await mono(file), r, [], { onProgress: tell }); await r.close(); return { share: h.spoken / h.frames, seconds: h.spoken / h.fps }; }
 
 const peakOf = (x: Stereo) => { let p = 0; for (const c of [x.left, x.right]) for (const v of c) if (Math.abs(v) > p) p = Math.abs(v); return p; }, gain = (x: Stereo) => Math.min(1, 0.98 / (peakOf(x) || 1)), MP3 = ['-c:a', 'libmp3lame', '-b:a', '320k'];
-/** Writes both parts, listens once more to the music, and counts the seconds of words that are still in it. */
-async function keep(music: Stereo, voice: Stereo | null, rate: number, j: Listening & { dir: string }, tell: (p: number) => void) {
+const loud = (x: Stereo, rate: number) => integratedLoudness([x.left, x.right], rate);
+/** Writes both parts, listens once more to the music, and counts the seconds of words that are still in it. `song` is how loud the song is with its singer: without them the music would be softer, so it is raised to that. */
+async function keep(music: Stereo, voice: Stereo | null, song: number, rate: number, j: Listening & { dir: string }, tell: (p: number) => void) {
   const file = (n: string) => join(j.dir, n); if (voice) await encode(voice, rate, 1, [['-ac', '1', '-ar', String(LISTEN_RATE), '-c:a', 'flac', file('voice.flac')]]);
-  await encode(music, rate, gain(music), [['-c:a', 'flac', '-sample_fmt', 's32', '-bits_per_raw_sample', '24', file('music.flac')], [...MP3, file('music.mp3')]]); // the band stays as loud as it was, unless a peak would be cut off
-  const left = await words(file('music.flac'), j, tell); return { music: file('music.flac'), mp3: file('music.mp3'), voice: voice && file('voice.flac'), left: left.share < 0.002 ? 0 : left.seconds, duration: (await probe(file('music.flac'))).duration };
+  const both = [music.left, music.right], raised = liftFor(song, loud(music, rate), truePeak(both)); if (raised) raise(both, rate, raised);
+  await encode(music, rate, raised ? 1 : gain(music), [['-c:a', 'flac', '-sample_fmt', 's32', '-bits_per_raw_sample', '24', file('music.flac')], [...MP3, file('music.mp3')]]);
+  const left = await words(file('music.flac'), j, tell); return { music: file('music.flac'), mp3: file('music.mp3'), voice: voice && file('voice.flac'), left: left.share < 0.002 ? 0 : left.seconds, raised, duration: (await probe(file('music.flac'))).duration };
 }
 /** A song counts as sung when letters are heard in this share of it. In sung covers it was 5 to 8 %, in instrumentals at most 0.2 %. */
 const SUNG = 0.01, SUNG_WITH_WORDS = 0.003;
 async function apart(j: Listening & Splitting, tell: (p: number) => void) {
   if ((await words(j.song, j, (p) => tell(0.05 * p))).share < (j.words ? SUNG_WITH_WORDS : SUNG)) return null;
-  const s = await open(j.models.split, j.threads), { voice, music } = await split(await decode(j.song, SPLIT_RATE), async (x) => (await ask(s, x, STRONG.shape)).data, { kind: STRONG, onProgress: (p) => tell(0.05 + 0.88 * p) }); await s.release();
-  return keep(music, voice, SPLIT_RATE, j, (p) => tell(0.93 + 0.07 * p));
+  const s = await open(j.models.split, j.threads), song = await decode(j.song, SPLIT_RATE), { voice, music } = await split(song, async (x) => (await ask(s, x, STRONG.shape)).data, { kind: STRONG, onProgress: (p) => tell(0.05 + 0.88 * p) }); await s.release();
+  return keep(music, voice, loud(song, SPLIT_RATE), SPLIT_RATE, j, (p) => tell(0.93 + 0.07 * p));
 }
 /** The files of another program, moved into step with the song and made as long as it. Without the song, both of them together are the song. */
 async function lay(j: Listening & Laying, tell: (p: number) => void) {
   const rate = Math.min(48000, Math.max(44100, (await probe(j.music.file)).sampleRate)), laid = async (x: Laid, length?: number) => { const s = await decode(x.file, rate); return shifted(s, Math.round(x.late * rate), length ?? s.left.length); };
-  const music = await laid(j.music, j.song ? (await decode(j.song, rate)).left.length : undefined), voice = j.voice ? await laid(j.voice, music.left.length) : null, song = j.song || !voice ? null : join(j.dir, 'song.mp3'); tell(0.2);
-  if (song) { const both = { left: music.left.map((v, i) => v + voice!.left[i]), right: music.right.map((v, i) => v + voice!.right[i]) }; await encode(both, rate, gain(both), [[...MP3, song]]); }
-  return { ...(await keep(music, voice, rate, j, (p) => tell(0.3 + 0.7 * p))), song };
+  const whole = j.song ? await decode(j.song, rate) : null, music = await laid(j.music, whole?.left.length), voice = j.voice ? await laid(j.voice, music.left.length) : null, both = whole ?? (voice ? { left: music.left.map((v, i) => v + voice.left[i]), right: music.right.map((v, i) => v + voice.right[i]) } : music), song = j.song || !voice ? null : join(j.dir, 'song.mp3'); tell(0.2);
+  if (song) await encode(both, rate, gain(both), [[...MP3, song]]);
+  return { ...(await keep(music, voice, loud(both, rate), rate, j, (p) => tell(0.3 + 0.7 * p))), song };
 }
 const sort = (j: Sorting) => { const as = ({ file, ...x }: { file: string }) => ({ ...x, sound: () => mono(file, COMPARE_RATE) }); return sortFiles(j.files.map(as) as any, j.versions.map(as) as any, j.only); };
 async function time(j: Listening & Timing, tell: (p: number) => void) {

@@ -24,7 +24,7 @@ describe('a sung cover', () => {
     const out = join(dir, 'a'), seen: number[] = []; mkdirSync(out); const r = (await takeApart(join(dir, 'sung.wav'), out, { signal: never, onProgress: (p) => seen.push(p) }))!;
     expect(r.left).toBe(0); expect(seen.at(-1)).toBe(1); expect([...seen].sort((a, b) => a - b)).toEqual(seen);
     const song = pcm(join(dir, 'sung.wav')), music = pcm(r.music); expect(music.length).toBe(song.length); expect(r.music).toMatch(/\.flac$/); expect(r.voice).toMatch(/\.flac$/);
-    const m = 1000 + 100 * 12; /* the letter m of "moving" */ expect(tone(song, m, 5.5, 5.55)).toBeGreaterThan(-16); expect(tone(music, m, 5.5, 5.55)).toBeLessThan(-40); expect(Math.abs(tone(music, 131, 0.2, 1.8) - tone(song, 131, 0.2, 1.8))).toBeLessThan(0.5);
+    const m = 1000 + 100 * 12; /* the letter m of "moving" */ expect(tone(song, m, 5.5, 5.55)).toBeGreaterThan(-16); expect(tone(music, m, 5.5, 5.55)).toBeLessThan(-40); expect(r.raised).toBeGreaterThan(1); expect(Math.abs(tone(music, 131, 0.2, 1.8) - tone(song, 131, 0.2, 1.8) - r.raised)).toBeLessThan(0.5); // the band is the same, only louder
     const t = await timeOnSinger(r.voice, TEXT, 22, { signal: never }); expect(t.unsung).toEqual([]); expect(t.lines.map((l) => l.text)).toEqual(['Morning light is moving', 'Over silver water', 'Instrumental', 'Golden rivers carry home']); expect(t.lines[2]).toMatchObject({ cue: true });
     const words = t.lines.filter((l) => !l.cue).flatMap((l) => l.words); expect(words).toHaveLength(SUNG.length); words.forEach((w, i) => { expect(Math.abs(w.start! - SUNG[i][1])).toBeLessThan(0.05); }); expect(t.lines[0].origin).toBe('voice');
   });
@@ -37,7 +37,7 @@ describe('files that another program made of the song', () => {
   const late = join(dir, 'late.wav'), singer = join(dir, 'singer.wav'); beforeAll(() => { execFileSync('ffmpeg', ['-v', 'error', '-i', join(dir, 'band.wav'), '-af', 'adelay=50:all=1', late]); writeSung(singer, 22, SUNG, { music: 0 }); });
   test('are laid onto it: in step, equally long, and with the words on the voice', async () => {
     const out = join(dir, 's1'); mkdirSync(out); const r = await layStems({ song: join(dir, 'sung.wav'), music: { file: late, late: 0.05 }, voice: { file: singer, late: 0 } }, out, { signal: never }), song = pcm(join(dir, 'sung.wav')), music = pcm(r.music), band = pcm(join(dir, 'band.wav'));
-    expect(r).toMatchObject({ left: 0, song: null }); expect(music.length).toBe(song.length); let d = 0, e = 0; for (let i = 0; i < 20 * 44100; i++) { d += (music[i] - band[i]) ** 2; e += band[i] ** 2; } expect(10 * Math.log10(d / e)).toBeLessThan(-60); expect(r.mp3).toMatch(/\.mp3$/);
+    expect(r).toMatchObject({ left: 0, song: null }); expect(music.length).toBe(song.length); let d = 0, e = 0; const louder = 10 ** (r.raised / 20); for (let i = 0; i < 20 * 44100; i++) { d += (music[i] - louder * band[i]) ** 2; e += (louder * band[i]) ** 2; } expect(r.raised).toBeGreaterThan(1); expect(10 * Math.log10(d / e)).toBeLessThan(-60); expect(r.mp3).toMatch(/\.mp3$/);
     const t = await timeOnSinger(r.voice!, TEXT, 22, { signal: never }); t.lines.filter((l) => !l.cue).flatMap((l) => l.words).forEach((w, i) => { expect(Math.abs(w.start! - SUNG[i][1])).toBeLessThan(0.05); });
   });
   test('the singer is found from the song and its music alone, also under a loud instrument', async () => {

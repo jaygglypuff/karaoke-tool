@@ -26,7 +26,7 @@ export function rightsBasis(text: string, batch: RightsBasis | null): RightsBasi
 }
 function check(r: BulkRow, batch: RightsBasis | null): BulkRow {
   if (!r.title && !r.sourceUrl) r.problems.push('No song title or link');
-  if (r.sourceUrl) { try { const u = new URL(r.sourceUrl); if (!/^https?:$/.test(u.protocol)) throw 0; if (STREAMING.test(u.hostname)) r.notes.push('The link identifies the song. A recording still has to be added.'); } catch { r.problems.push('The source link is not a web address'); } }
+  if (r.sourceUrl) { try { const u = new URL(r.sourceUrl); if (!/^https?:$/.test(u.protocol)) throw 0; if (STREAMING.test(u.hostname)) r.notes.push('The link only says which song it is. Add the recording as an audio or video file.'); } catch { r.problems.push('The source link is not a web address'); } }
   r.basis = rightsBasis(r.rights, batch); if (r.rights && !r.basis) r.notes.push(/^(no|false|n)\b/i.test(r.rights.trim()) ? 'Rights marked as not confirmed' : 'Choose how you hold the rights before this can start');
   else if (!r.basis) r.notes.push('Rights are not confirmed yet'); return r;
 }

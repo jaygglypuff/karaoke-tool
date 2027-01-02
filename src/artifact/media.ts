@@ -1,5 +1,6 @@
 /** The heavy work, done by the browser itself: reading, measuring and encoding. Nothing leaves the device. */
 import { LISTEN_RATE } from '../shared/align.ts';
+import { liftFor } from '../shared/level.ts';
 import { COMPARE_RATE } from '../shared/parts.ts';
 import { RATE } from '../shared/pcm.ts';
 import { grade } from '../shared/quality.ts';
@@ -7,6 +8,7 @@ import type { measure } from '../shared/measure.ts';
 import { Final, Unreachable, type AudioInfo, type Engine, type Studied } from './engine.ts';
 import type { Face, VideoDone } from './video.worker.ts';
 import type { AnalysisDone } from './analysis.worker.ts';
+import { unwrap } from '../shared/unwrap.ts';
 import type { TimerDone, TimerOrder } from './timer.worker.ts';
 
 const part = <T,>(p: Promise<T>) => p.catch(() => { throw new Unreachable(); });
@@ -49,22 +51,36 @@ function faces(family: string, weights: number[]): Face[] {
     for (const r of rules) if (r instanceof CSSFontFaceRule) { const g = (p: string) => r.style.getPropertyValue(p).replace(/^["']|["']$/g, ''), url = g('src').match(/url\(["']?([^"')]+)/)?.[1]; if (url && g('font-family') === family && weights.includes(Number(g('font-weight')))) out.push({ family, url: new URL(url, sheet.href ?? document.baseURI).href, weight: g('font-weight'), range: g('unicode-range') || 'U+0-10FFFF' }); } } return out;
 }
 let mp3: Promise<unknown> | null = null;
+/** MP3 knows few sample rates. */
+const rateOf = async (file: Blob) => { const r = (await identify(file)).sampleRate; return [44_100, 48_000].includes(r) ? r : 48_000; };
+/** Writes sound into a file: an MP3, or a WAV that loses nothing. */
+async function write(ch: Float32Array[], rate: number, codec: 'mp3' | 'pcm-s16' | 'pcm-s24', signal: AbortSignal, onProgress: (p: number) => void): Promise<Blob> {
+  const m = await lib(), n = ch[0].length; if (codec === 'mp3') await (mp3 ??= part(import('@mediabunny/mp3-encoder')).then((x) => x.registerMp3Encoder(), (e) => { mp3 = null; throw e; }));
+  const target = new m.BufferTarget(), out = new m.Output({ format: codec === 'mp3' ? new m.Mp3OutputFormat() : new m.WavOutputFormat(), target }), src = new m.AudioSampleSource(codec === 'mp3' ? { codec, quality: new m.Quality({ bitrate: 320_000 }) } : { codec }); out.addAudioTrack(src); await out.start();
+  for (let at = 0; at < n; at += rate) { if (signal.aborted) { await out.cancel(); throw stopped(); } const len = Math.min(rate, n - at), data = new Float32Array(len * ch.length); ch.forEach((c, k) => data.set(c.subarray(at, at + len), k * len)); const s = new m.AudioSample({ data, format: 'f32-planar', numberOfChannels: ch.length, sampleRate: rate, timestamp: at / rate }); await src.add(s); s.close(); onProgress(at / n); }
+  await out.finalize(); return new Blob([target.buffer!], { type: codec === 'mp3' ? 'audio/mpeg' : 'audio/wav' });
+}
 const PICTURES: [string, (b: Uint8Array) => boolean][] = [['image/png', (b) => b[0] === 0x89 && b[1] === 0x50], ['image/jpeg', (b) => b[0] === 0xff && b[1] === 0xd8], ['image/webp', (b) => b[0] === 0x52 && b[8] === 0x57 && b[9] === 0x45]];
 
 export const engine: Engine = {
   identify, study: async (f, signal) => { const { measured: _, ...r } = await study(f, signal); return r; },
-  async inspect(f, { expected, sung }, signal) { const { measured, ...r } = await study(f, signal); return { ...r, qc: grade({ ...measured, expected, sung, errors: 0 }) }; },
+  async inspect(f, { expected, sung, raised }, signal) { const { measured, ...r } = await study(f, signal); return { ...r, qc: grade({ ...measured, expected, sung, raised, errors: 0 }) }; },
   sound: (f) => mono(f, COMPARE_RATE),
   async picture(file, logo) {
     const b = new Uint8Array(await file.slice(0, 12).arrayBuffer()), mime = PICTURES.find(([, is]) => is(b))?.[0], sorry = () => new Final(logo ? 'Use a PNG, JPEG or WebP image for the logo.' : 'Use a PNG, JPEG or WebP image, or an MP4, MOV or WebM video.');
     if (mime) { const i = await createImageBitmap(file).catch(() => { throw sorry(); }), r = { mime, still: true, duration: null, width: i.width, height: i.height }; i.close(); return r; } if (logo) throw sorry();
     const m = await lib(), input = new m.Input({ source: new m.BlobSource(file), formats: m.ALL_FORMATS }); try { const f = await input.getFormat().catch(() => null), v = f && (await input.getPrimaryVideoTrack()); if (!v || ![m.MP4, m.QTFF, m.WEBM, m.MATROSKA].some((x) => x === f)) throw sorry(); if (!(await v.canDecode())) throw new Final('This browser cannot play that video. Save it as an MP4 (H.264) and add it again.'); return { mime: f === m.WEBM || f === m.MATROSKA ? 'video/webm' : 'video/mp4', still: false, duration: await v.computeDuration(), width: v.displayWidth, height: v.displayHeight }; } finally { input.dispose(); }
   },
-  async toMp3(file, signal, onProgress) {
-    const m = await lib(), i = await identify(file), rate = [44_100, 48_000].includes(i.sampleRate) ? i.sampleRate : 48_000, ch = await decode(file, rate), n = ch[0].length; await (mp3 ??= part(import('@mediabunny/mp3-encoder')).then((x) => x.registerMp3Encoder(), (e) => { mp3 = null; throw e; }));
-    const target = new m.BufferTarget(), out = new m.Output({ format: new m.Mp3OutputFormat(), target }), src = new m.AudioSampleSource({ codec: 'mp3', quality: new m.Quality({ bitrate: 320_000 }) }); out.addAudioTrack(src); await out.start();
-    for (let at = 0; at < n; at += rate) { if (signal.aborted) { await out.cancel(); throw stopped(); } const len = Math.min(rate, n - at), data = new Float32Array(len * ch.length); ch.forEach((c, k) => data.set(c.subarray(at, at + len), k * len)); const s = new m.AudioSample({ data, format: 'f32-planar', numberOfChannels: ch.length, sampleRate: rate, timestamp: at / rate }); await src.add(s); s.close(); onProgress(at / n); }
-    await out.finalize(); return new Blob([target.buffer!], { type: 'audio/mpeg' });
+  async soundOf(file) { const s = await unwrap(await lib(), file); if (!s) return null; const rate = await rateOf(s); return write(await decode(s, rate), rate, 'mp3', new AbortController().signal, () => {}); },
+  toMp3: async (file, signal, onProgress) => { const rate = await rateOf(file); return write(await decode(file, rate), rate, 'mp3', signal, onProgress); },
+  async lift(music, { file, late }, signal) {
+    const rate = 44_100, loud = (ch: Float32Array<ArrayBuffer>[]) => analysis('measure', { ch, rate }, buffers(ch), signal); let song = await decode(file, rate);
+    if (late !== null) { const by = Math.round(late * rate), voice = song; song = await decode(music, rate); song.forEach((c, k) => { const v = voice[k] ?? voice[0]; for (let i = Math.max(0, -by), e = Math.min(c.length, v.length - by); i < e; i++) c[i] += v[i + by]; }); } // both together are the song
+    const want = (await loud(song)).integrated; song = []; const has = await loud(await decode(music, rate)); return liftFor(want, has.integrated, has.truePeak);
+  },
+  async raise(file, dB, signal, onProgress) {
+    const rate = await rateOf(file), i = await identify(file), was = await decode(file, rate), ch = await analysis('raise', { ch: was, rate, dB }, buffers(was), signal), wav = ['.wav', '.flac'].includes(i.ext);
+    return { mp3: await write(ch, rate, 'mp3', signal, (p) => onProgress(wav ? 0.8 * p : p)), wav: wav ? await write(ch, rate, i.codec === 'pcm-s16' ? 'pcm-s16' : 'pcm-s24', signal, (p) => onProgress(0.8 + 0.2 * p)) : null };
   },
   synchronize: (input, signal) => analysis('sync', { input }, [], signal),
   timer: { file: 'model_quantized.onnx', url: 'https://huggingface.co/Xenova/wav2vec2-base-960h/resolve/a19f851b3d42865797e410752b4c570c871e4825/onnx/model_quantized.onnx?download=true', bytes: 95_286_046, sha256: 'cd5040c147381580ed73258143dd8e0c28e800a09e74ee42ee2b3e8cb4d760a3' },

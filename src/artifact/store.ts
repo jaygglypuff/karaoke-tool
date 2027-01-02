@@ -4,12 +4,12 @@ import type { Design } from '../shared/design.ts';
 import type { Features } from '../shared/dsp.ts';
 import type { Line, Qc, Report, Status } from '../shared/types.ts';
 
-export interface Asset { id: string; kind: 'source' | 'import' | 'instrumental' | 'sung' | 'voice' | 'video' | 'preview' | 'thumbnail' | 'background' | 'logo'; filename: string; mime: string; bytes: number; duration_sec: number | null; /** `late`: how many seconds the file lies behind the song it was made from. */ meta: Record<string, any>; sha256: string; created_at: string }
+export interface Asset { id: string; kind: 'source' | 'import' | 'instrumental' | 'sung' | 'voice' | 'video' | 'preview' | 'thumbnail' | 'background' | 'logo'; filename: string; mime: string; bytes: number; duration_sec: number | null; /** `late`: how many seconds the file lies behind the song it was made from. `video`: the name of the video that this sound comes from, and its mark. */ meta: Record<string, any>; sha256: string; created_at: string }
 export interface Prompt { id: string; name: string; caption: string; exclusions: string; reasoning: string; author: 'studio' | 'claude' | 'you'; reference_mode: 'score' | 'audio'; favorite: boolean; created_at: string }
 export interface Cover {
   id: string; version_no: number; /** 'sung': it still has its singer, and waits for its split files. */ status: 'queued' | 'sung' | 'ready' | 'failed'; approved_at: string | null; source_asset_id: string; prompt_id: string; caption: string; reference_mode: string; mp3_asset_id: string | null; lossless_asset_id: string | null; duration_sec: number | null; qc: Qc | null; warnings: string[]; error: string | null; origin: 'import'; created_at: string;
   /** With the singer, and the singer alone. */ sung_asset_id: string | null; voice_asset_id: string | null; /** What is sung, as its file says. */ words: string; /** The music was split off by another program. */ split_by: 'stems' | null;
-  /** The music as it was handed in. */ import: { assetId: string; sha256: string } | null;
+  /** The music as it was handed in. */ import: { assetId: string; sha256: string } | null; /** By how many dB it was made louder after that. Kept, so that the same file becomes the same on another device. */ lift?: number;
   /** Other music that is being checked. Until it is found good, the version keeps everything it has. */ next?: { assetId: string; sha256: string; voiceId: string | null; words: string };
 }
 export interface Render { id: string; cover_id: string; kind: 'full' | 'preview'; status: 'queued' | 'rendering' | 'done' | 'failed' | 'superseded'; spec: Design; video_asset_id: string | null; thumbnail_asset_id: string | null; error: string | null; created_at: string }
@@ -124,6 +124,8 @@ export async function putFile(id: string, file: Blob, mime: string): Promise<voi
   await write('files', row).catch(async (e) => { if ((e as DOMException).name !== 'DataCloneError') throw e; await write('files', { ...row, data: await data.arrayBuffer() } as FileRow); }); present.add(id); // some private windows cannot store a Blob
 }
 /** Recognises a file that is added again on another device. */
+/** For a video, which can be too big to be read as a whole: its size, its start and its end. */
+export const brief = (f: Blob) => mark(new Blob([`${f.size}|`, f.slice(0, 2 ** 20), f.slice(-(2 ** 20))]));
 export const mark = async (f: Blob) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', await f.arrayBuffer()))].map((x) => x.toString(16).padStart(2, '0')).join('');
 export async function getFile(id: string): Promise<Blob | null> { const f = await read<FileRow>('files', id); return f ? (f.data instanceof Blob ? f.data : new Blob([f.data], { type: f.type })) : null; }
 export async function dropFile(id: string) { await erase('files', id); await erase('features', id); present.delete(id); const u = urls.get(id); if (u) { URL.revokeObjectURL(u); urls.delete(id); } }

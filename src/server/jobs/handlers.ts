@@ -4,9 +4,9 @@ import { insert, one, q, tx, update, type Row } from '../db.ts';
 import { FatalError, notify, safeName, usage } from '../util.ts';
 import { discard, dropAssets, enqueueSplit, inTx } from './queue.ts';
 import { extOf, fetchTo, hashFile, removeObject, saveAsset, toLocal, withTemp } from '../services/storage.ts';
-import { decode, ffmpeg, identifyAudio, loudness, probe, qualityCheck } from '../services/media.ts';
+import { decode, ffmpeg, identifyAudio, loudness, probe, qualityCheck, soundOf } from '../services/media.ts';
 import { analyze } from '../../shared/dsp.ts';
-import { peaks } from '../../shared/pcm.ts';
+import { NOT_A_RECORDING, peaks } from '../../shared/pcm.ts';
 import { coverName, karaokeName, sungName, videoTag, withoutExt } from '../../shared/names.ts';
 import { layout, type FileOf } from '../../shared/package.ts';
 import { worst } from '../../shared/quality.ts';
@@ -90,7 +90,7 @@ export const handlers: Record<string, Handler> = {
 
   async fetch_source(c) {
     const p = await load(c), url = settings(p).sourceUrl!;
-    if (STREAMING.test(new URL(url).hostname)) throw new FatalError('Streaming links identify a song but are not a downloadable source. Upload a recording you are allowed to use.');
+    if (STREAMING.test(new URL(url).hostname)) throw new FatalError('This link only says which song it is, because streaming services do not let other apps take the sound. Add the recording as an audio or video file that you are allowed to use.');
     await withTemp(async (dir) => {
       const raw = join(dir, 'in'); await fetchTo(url, raw);
       await attachSource(p, raw, safeName(decodeURIComponent(new URL(url).pathname.split('/').pop() || 'source')));
@@ -155,7 +155,7 @@ export const handlers: Record<string, Handler> = {
       const save = (kind: string, file: string, filename: string, mime: string, duration: number) => saveAsset({ userId: p.user_id, projectId: p.id, kind, file, filename, mime, duration, meta: { coverId: cv.id, version: cv.version_no } }), expected = (await assetOf(cv.source_asset_id))?.duration_sec ?? null;
       let now: Row; const made: Row[] = [], keep = async (...x: Parameters<typeof save>) => { const a = await save(...x); made.push(a); return a.id as string; };
       if (r) {
-        now = { qc: await qualityCheck(r.music, expected, [], { sung: true, words: r.left }), duration_sec: r.duration, split_by: stems ? 'stems' : 'studio', words: cv.words ?? ((laid && (await wordsIn(laid.music.file))) || null), mp3_asset_id: await keep('instrumental', r.mp3, `${base}.mp3`, 'audio/mpeg', r.duration), lossless_asset_id: await keep('instrumental', r.music, `${base}.flac`, 'audio/flac', r.duration),
+        now = { qc: await qualityCheck(r.music, expected, [], { sung: true, words: r.left, raised: r.raised }), duration_sec: r.duration, split_by: stems ? 'stems' : 'studio', words: cv.words ?? ((laid && (await wordsIn(laid.music.file))) || null), mp3_asset_id: await keep('instrumental', r.mp3, `${base}.mp3`, 'audio/mpeg', r.duration), lossless_asset_id: await keep('instrumental', r.music, `${base}.flac`, 'audio/flac', r.duration),
           voice_asset_id: r.voice ? await keep('voice', r.voice, 'voice.flac', 'audio/flac', r.duration) : cv.voice_asset_id, sung_asset_id: 'song' in r && r.song ? await keep('sung', r.song, `${sungName(names, cv.version_no)}.mp3`, 'audio/mpeg', r.duration) : cv.sung_asset_id };
       } else { // nobody sings: it is an instrumental already, and stays as it was handed in
         const i = await identifyAudio(song!), copy = i.ext === '.mp3' ? song! : (await local(cv.sung_asset_id))!;
@@ -277,8 +277,8 @@ const filesOf = (cv: Row) => [cv.mp3_asset_id, cv.lossless_asset_id, cv.sung_ass
 const dropLeftovers = (p: Row, cv: Row) => dropAssets(`project_id=$1 AND kind IN ('instrumental','sung','voice','import') AND meta->>'coverId'=$2 AND NOT id=ANY($3)`, [p.id, cv.id, filesOf(cv)]);
 
 /** Validates, stores and links a recording. Earlier covers stay as they are. */
-export async function attachSource(p: Row, file: string, name: string): Promise<Row> {
-  const info = await identifyAudio(file), a = await saveAsset({ userId: p.user_id, projectId: p.id, kind: 'source', file, filename: withoutExt(safeName(name)) + info.ext, mime: info.mime, duration: info.duration, meta: { codec: info.codec, sampleRate: info.sampleRate, channels: info.channels, bitRate: info.bitRate } });
+export async function attachSource(p: Row, given: string, name: string): Promise<Row> {
+  const file = await soundOf(given), info = await identifyAudio(file, NOT_A_RECORDING), a = await saveAsset({ userId: p.user_id, projectId: p.id, kind: 'source', file, filename: withoutExt(safeName(name)) + info.ext, mime: info.mime, duration: info.duration, meta: { codec: info.codec, sampleRate: info.sampleRate, channels: info.channels, bitRate: info.bitRate } });
   await q('UPDATE projects SET source_asset_id=$2, prompt_id=NULL, cover_id=NULL, updated_at=now() WHERE id=$1', [p.id, a.id]);
   return a;
 }

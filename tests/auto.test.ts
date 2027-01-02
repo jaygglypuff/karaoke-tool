@@ -62,7 +62,7 @@ test('a cover that cannot be made is not tried again by itself, and its page say
 test('without credits everything stops, until the user says go on', async () => {
   const id = await ready('No credits'); await opened(8); expect((await next()).id).toBe(id); const r = await claude('report_problem', { id, problem: 'ACE Music has too few credits.', stop: true }); expect(r.next).toMatch(/stop here/i);
   const st = await state(); expect(st.problem).toMatch(/too few credits/); expect(st.run).toBeNull(); const p = await c.reach(id, 'awaiting_cover'); expect(p.status_note).not.toMatch(/credits/); // it is not this song that failed
-  const no = await next(); expect(no.task).toBeNull(); expect(no.next).toMatch(/too few credits/); await quiet(); expect((await c.get('/api/notifications')).items[0].body).toMatch(/too few credits/);
+  const no = await next(); expect(no.task).toBeNull(); expect(no.next).toMatch(/too few credits/); await quiet(); expect((await c.get('/api/notifications')).items.filter((x: any) => /too few credits/.test(x.body))).toHaveLength(1); // a song made before may still finish after it
   await c.post('/api/claude/go'); await opened(9); expect((await state()).problem).toBeNull(); expect((await next()).id).toBe(id); await deliver(id); expect((await next()).task).toBeNull();
 });
 

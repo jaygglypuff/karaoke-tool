@@ -1,8 +1,9 @@
 /** The artifact version's way with a sung cover: ACE Music's song, the files of its split, the words that come along, and the word timer. */
 import { afterAll, expect, test, vi } from 'vitest';
 import { zip } from '../src/artifact/zip.ts';
-import { Account, audio, device, HEARD, stem, sung, timerFile } from './support/device.ts';
+import { Account, audio, device, HEARD, standIn, stem, sung, timerFile } from './support/device.ts';
 afterAll(() => vi.unstubAllGlobals());
+const studiedOf = (f: Blob) => standIn().study(f, new AbortController().signal);
 const settle = (ms = 250) => new Promise((r) => setTimeout(r, ms));
 type Device = Awaited<ReturnType<typeof device>>;
 const covers = (id: string) => `/api/projects/${id}/covers/import`, text = async (a: Device, file: string) => { const t = await (await a.store.getFile(file))!.text(); return t.slice(t.indexOf('AUDIO|')); };
@@ -45,6 +46,22 @@ test('if the singer alone is missing, they are found from the song and its music
   await a.send(covers(id), [stem(1, 'music'), stem(1, 'voice', { late: 0.1 })]); await a.until('exchanged', async () => (await a.song(id)).status === 'completed' && (await a.song(id)).covers[0].voice_asset_id); const n = (await a.song(id)).sync; expect(heard, 'what a person corrected is not timed again').toHaveLength(1); expect(n.method).toMatch(/^Edited by you/); expect(n.lines[0].start, 'but it follows the new music').toBeCloseTo(6, 2); expect(n.version).toBeGreaterThan(z.version);
 });
 test('the singer alone may lie elsewhere than the music', async () => { const { a, id } = await ready(); await a.send(covers(id), [sung(1), stem(1, 'music', { late: 0.06 }), stem(1, 'voice', { late: 0.1 })]); await a.until('timed', async () => (await a.song(id)).sync); expect((await a.song(id)).sync.lines[0].start).toBeCloseTo(5.96, 2); });
+test('the music is made as loud as the song, for everything that is made from it, and on another device too', async () => {
+  const acc = new Account(), asked: any[] = [], checked: any[] = [], lift = async (music: Blob, song: any) => { asked.push([await music.text(), (await song.file.text()).replace(/^.*?AUDIO/s, 'AUDIO'), song.late]); return 4.2; }, { a, id } = await ready({ account: acc, engine: { lift, async inspect(f, o) { checked.push([await f.text(), o]); return { ...(await studiedOf(f)), qc: { verdict: 'pass', checks: [] } }; } } });
+  await a.send(covers(id), [sung(1), stem(1, 'voice'), stem(1, 'music')]); const c = await first(a, id); expect(asked).toEqual([['AUDIO|wav|40|take1:music', 'AUDIO|mp3|40|take1:song', null]]); expect(await text(a, c.mp3_asset_id)).toBe('AUDIO|mp3|40|take1:music +4.2 dB'); expect(await text(a, c.lossless_asset_id)).toBe('AUDIO|wav|40|take1:music +4.2 dB');
+  expect(checked.at(-1)).toEqual(['AUDIO|mp3|40|take1:music +4.2 dB', expect.objectContaining({ raised: 4.2 })]); expect(await text(a, c.sung_asset_id)).toBe('AUDIO|mp3|40|take1:song'); const s = a.store.getSong(id)!; expect(Object.keys(s.assets).every((x) => a.store.has(x))).toBe(true); expect(Object.values(s.assets).map((x) => x.kind).sort(), 'the softer file is not kept as well').toEqual(['instrumental', 'instrumental', 'source', 'sung', 'voice']); expect(s.assets[c.lossless_asset_id].filename).toBe('Test Artist - River Song - Instrumental Cover.wav');
+  await a.until('read', async () => (await a.song(id)).status === 'awaiting_lyrics' && (await a.song(id)).sync); await confirm(a, id); await a.until('finished', async () => (await a.song(id)).status === 'completed'); await a.until('saved', () => acc.docs.get(id)?.changed === a.store.getSong(id)!.changed && acc.docs.get(id)?.song.lyrics?.reviewed);
+  const b = await device({ account: acc, engine: { lift: async () => { throw new Error('It is known already.'); } } }); await b.until('arrived', () => b.store.getSong(id)?.away); for (const f of [audio('wav', 60, 'River Song recording'), stem(1, 'music')]) await b.send(`/api/projects/${id}/files`, f); await b.until('finished there too', async () => (await b.song(id)).status === 'completed'); expect(await text(b, (await b.song(id)).covers[0].mp3_asset_id)).toBe('AUDIO|mp3|40|take1:music +4.2 dB');
+});
+test('without the song, the singer and the music together tell how loud it was; other music is measured anew; a plain instrumental is left alone', async () => {
+  const asked: any[] = []; let by = 3; const { a, id } = await ready({ engine: { async lift(_, song) { asked.push([(await song.file.text()).replace(/^.*?AUDIO/s, 'AUDIO'), song.late]); return by; } } }); await a.send(covers(id), [stem(1, 'voice'), stem(1, 'music')]); const c = await first(a, id); expect(asked).toEqual([['AUDIO|wav|40|take1:voice', 0]]); expect(await text(a, c.mp3_asset_id)).toContain('+3 dB');
+  await a.until('at rest', async () => !(await a.song(id)).jobs.length); by = 0; await a.send(covers(id), stem(1, 'music', { ext: 'flac' }), { cover: c.id }); await a.until('exchanged', async () => (await a.song(id)).covers[0].mp3_asset_id !== c.mp3_asset_id); expect(asked).toHaveLength(2); expect(await text(a, (await a.song(id)).covers[0].lossless_asset_id)).toBe('AUDIO|flac|40|take1:music');
+  const x = await a.make({ title: 'Plain', to: 'cover' }); expect(asked).toHaveLength(2); expect(await text(a, (await a.song(x)).covers[0].lossless_asset_id)).toBe('AUDIO|wav|61|Plain instrumental');
+});
+test('a file that was a finished song with its singer is the measure for the music that is taken out of it', async () => {
+  const asked: any[] = [], { a, id } = await ready({ engine: { async lift(_, song) { asked.push([(await song.file.text()).replace(/^.*?AUDIO/s, 'AUDIO'), song.late]); return 2; } } }); await a.send(covers(id), sung(1, { ext: 'wav', name: 'River Song.wav' })); await first(a, id); expect(asked).toEqual([]);
+  await a.send(covers(id), [stem(1, 'music'), stem(1, 'voice')], { cover: (await a.song(id)).covers[0].id }); await a.until('exchanged', async () => (await a.song(id)).covers[0].split_by); expect(asked).toEqual([[expect.stringContaining('take1:song'), null]]);
+});
 test('everything dropped once more goes to the version that is there', async () => {
   const { a, id } = await ready(), all = () => [sung(1), stem(1, 'music'), stem(1, 'voice')]; expect(await a.send(covers(id), sung(1))).toEqual({ versions: [1] }); expect(await a.send(covers(id), sung(1))).toEqual({ versions: [1] }); expect(await a.send(covers(id), all())).toEqual({ versions: [1] }); await first(a, id); expect((await a.song(id)).covers).toHaveLength(1);
 });

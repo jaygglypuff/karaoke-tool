@@ -64,12 +64,16 @@ const handlers: Record<Job['type'], (c: Ctx) => Promise<(s: Song) => void>> = {
     const r = arrangeByRule({ song: s.song, report: a.report, preference: j.payload.preference ?? s.settings.preference ?? prefs.arrangement, melodyRole: s.settings.melodyRole ?? prefs.melodyRole, avoid: s.prompts.map((p) => p.name) }); return (x) => { addPrompt(x, r); };
   },
   async cover(c) {
-    const cv = c.s.covers.find((x) => x.id === c.j.payload.coverId)!, given = (cv.next ?? cv.import)!.assetId, raw = c.s.assets[given], file = await need(given, 'This instrumental'); c.say(0.15, 'Checking the instrumental');
-    const i = await c.engine.identify(file), base = coverName(c.s.song, cv.version_no), sung = has(TIMER) && [cv.next?.voiceId, cv.voice_asset_id, cv.sung_asset_id].some(has), r = await c.engine.inspect(file, { expected: c.s.assets[cv.source_asset_id]?.duration_sec ?? i.duration, sung }, c.signal), meta = { coverId: cv.id, version: cv.version_no, late: raw.meta.late }, lossless = ['.wav', '.flac'].includes(i.ext);
-    const mp3 = i.ext === '.mp3' ? null : await c.keep(await c.engine.toMp3(file, c.signal, (p) => c.say(0.5 + p / 2, 'Making an MP3 copy')), { kind: 'instrumental', filename: `${base}.mp3`, mime: 'audio/mpeg', duration_sec: i.duration, meta }), id = mp3?.id ?? raw.id; if (mp3) mp3.sha256 = await mark((await getFile(mp3.id))!); await putFeatures(id, r.features);
+    const cv = c.s.covers.find((x) => x.id === c.j.payload.coverId)!, given = (cv.next ?? cv.import)!.assetId, raw = c.s.assets[given], file = await need(given, 'This instrumental'), lying = (id: string) => c.s.assets[id].meta.late ?? 0; c.say(0.1, 'Checking the instrumental');
+    const i = await c.engine.identify(file), base = coverName(c.s.song, cv.version_no), meta = { coverId: cv.id, version: cv.version_no, late: raw.meta.late }, lossless = ['.wav', '.flac'].includes(i.ext), put = async (f: Blob, ext: string, mime: string) => { const a = await c.keep(f, { kind: 'instrumental', filename: base + ext, mime, duration_sec: i.duration, meta }); a.sha256 = await mark((await getFile(a.id))!); return a; };
+    // without its singer the music is softer than the song was
+    const song = cv.sung_asset_id ?? (cv.next && !cv.split_by ? cv.mp3_asset_id : null), voice = cv.next?.voiceId ?? cv.voice_asset_id, known = cv.next ? undefined : cv.lift, as = song && has(song) ? { file: await need(song), late: null } : voice && has(voice) ? { file: await need(voice), late: lying(voice) - lying(given) } : null;
+    const lift = known ?? (as ? await c.engine.lift(file, as, c.signal) : undefined), text = 'Making the music as loud as the song', up = lift ? await c.engine.raise(file, lift, c.signal, (p) => c.say(0.2 + 0.4 * p, text)) : null, wav = up?.wav ? await put(up.wav, '.wav', 'audio/wav') : null; if (up) c.say(0.6, 'Checking the instrumental');
+    const sung = has(TIMER) && [cv.next?.voiceId, cv.voice_asset_id, cv.sung_asset_id].some(has), r = await c.engine.inspect(up?.mp3 ?? file, { expected: c.s.assets[cv.source_asset_id]?.duration_sec ?? i.duration, sung, raised: lift || undefined }, c.signal);
+    const mp3 = up ? await put(up.mp3, '.mp3', 'audio/mpeg') : i.ext === '.mp3' ? null : await put(await c.engine.toMp3(file, c.signal, (p) => c.say(0.5 + p / 2, 'Making an MP3 copy')), '.mp3', 'audio/mpeg'), id = mp3?.id ?? raw.id; await putFeatures(id, r.features);
     return (s) => {
-      const v = s.covers.find((x) => x.id === cv.id); if (!v) return; if (mp3) s.assets[mp3.id] = mp3; if (!mp3 || lossless) Object.assign(s.assets[raw.id], { kind: 'instrumental', filename: base + i.ext, meta });
-      s.analyses[id] = { report: r.report, peaks: r.peaks }; musicReady(s, v, { mp3_asset_id: id, lossless_asset_id: lossless ? raw.id : null, duration_sec: i.duration, qc: r.qc });
+      const v = s.covers.find((x) => x.id === cv.id); if (!v) return; for (const a of [mp3, wav]) if (a) s.assets[a.id] = a; if (!up && (!mp3 || lossless)) Object.assign(s.assets[raw.id], { kind: 'instrumental', filename: base + i.ext, meta });
+      s.analyses[id] = { report: r.report, peaks: r.peaks }; musicReady(s, v, { mp3_asset_id: id, lossless_asset_id: up ? wav?.id ?? null : lossless ? raw.id : null, duration_sec: i.duration, qc: r.qc, lift });
     };
   },
   async sync(c) {

@@ -10,7 +10,7 @@ import { Defaults, noRights, PlanForm, planSettings, ProjectCard, RightsForm, ri
 import { useTimer, WordTimer } from '../web/pages/timer.tsx';
 import { Sample } from '../web/stage.tsx';
 import { Loading } from '../web/page.tsx';
-import { AUDIO, Bar, Button, Drop, Head, LinkButton, Note, Save, Text } from '../web/ui.tsx';
+import { Bar, Button, Drop, Head, LinkButton, Note, RECORDING, RECORDINGS, Save, Text } from '../web/ui.tsx';
 
 const still = () => matchMedia('(prefers-reduced-motion: reduce)').matches, SCREEN = TEMPLATES.find((t) => t.id === 'cinematic')!.doc;
 /** Backups can be opened wherever recordings can: a ZIP is never a song. */
@@ -20,7 +20,7 @@ async function bringBack(f: File) { try { const r = await upload('/api/restore',
 export function Home() {
   const d = useApi('/api/dashboard').data, recent = useApi('/api/projects?limit=8').data, need = useNeed(), kept = useApi('/api/status').data?.account, nav = useNavigate(), [busy, setBusy] = useState(false); if (!d || !recent || !need) return <Loading />;
   const take = async (files: File[]) => { const zips = files.filter(isBackup), songs = files.filter((f) => !isBackup(f)); if (zips.length) { setBusy(true); for (const f of zips) await bringBack(f); setBusy(false); } if (songs.length) nav('/create', { state: { files: songs } }); };
-  const add = <Drop accept={`${AUDIO},.zip`} multiple onFiles={take}><Upload size={22} /><b>{busy ? 'Opening the backup' : 'Add a recording'}</b><span className="dim">MP3, WAV, FLAC or M4A, or a backup ZIP from this studio</span></Drop>;
+  const add = <Drop accept={`${RECORDING},.zip`} multiple onFiles={take}><Upload size={22} /><b>{busy ? 'Opening the backup' : 'Add a recording'}</b><span className="dim">Audio or a video, or a backup ZIP from this studio</span></Drop>;
   if (!d.total && !recent.total) return <><div className="marquee"><Sample design={SCREEN} title="" artist="" play={!still()} still={still()} width={1280} /></div><div className="start"><div><h1>What are you singing?</h1><p>Add a recording you may use. You get what ACE Music needs to sing a cover of it, and from that cover a karaoke video with words that fill as they are sung.</p></div><div>{add}<p className="hint">{kept === 'off' ? 'Your files stay in this browser. Nothing is uploaded.' : 'Your recordings stay in this browser. Only a song\'s words and settings are also kept in your Claude account.'}</p></div></div></>;
   return <><Head title="Studio"><LinkButton to="/create" kind="primary" icon={<CirclePlus size={16} />}>New song</LinkButton></Head><Now need={need} queue={d.queue} queued={d.queued} /><section><h2 className="over">Recent songs</h2><div className="cards">{recent.items.map((p: any) => <ProjectCard key={p.id} p={p} />)}</div></section></>;
 }
@@ -35,7 +35,7 @@ export function NewSong() {
   }
   return <div className="narrow"><Head title={many ? `${items.length} new songs` : 'New song'} />
     <section className="panel step"><h2>{many ? 'Recordings' : 'Recording'}</h2>{items.length > 0 && <ul className="songs-in">{items.map((x, i) => <li key={`${x.file.name}${i}`}><div className="row between"><span className="dim clip">{x.file.name} · {bytes(x.file.size)}</span><Button small kind="quiet" icon={<X size={15} />} aria-label={`Remove ${x.file.name}`} onClick={() => setItems(items.filter((_, k) => k !== i))} /></div><div className="grid2"><Text label="Title" value={x.title} onChange={(title) => set(i, { title })} required /><Text label="Artist" value={x.artist} onChange={(artist) => set(i, { artist })} /></div></li>)}</ul>}
-      <Drop accept={AUDIO} multiple onFiles={(f) => setItems([...items, ...f.map(read)])}><Upload size={22} /><b>{items.length ? 'Add another' : 'Choose one or more recordings'}</b><span className="dim">MP3, WAV, FLAC or M4A, up to 8 minutes each</span></Drop></section>
+      <Drop accept={RECORDING} multiple onFiles={(f) => setItems([...items, ...f.map(read)])}><Upload size={22} /><b>{items.length ? 'Add another' : 'Choose one or more recordings'}</b><span className="dim">{RECORDINGS} each</span></Drop></section>
     {items.length > 0 && <section className="panel step"><h2>Rights</h2><RightsForm plural={many} value={rights} onChange={setRights} /></section>}
     <PlanForm value={plan} onChange={setPlan} alone="Once you have added the cover and its split files, it goes on by itself and stops only for the words and for problems." />
     <div className="sticky-foot">{at !== null && many && <Bar value={at / items.length} />}<Button kind="primary" disabled={!items.length || items.some((x) => !x.title.trim()) || !rightsReady(rights)} busy={at !== null} onClick={go}>{many ? `Start ${items.length} songs` : 'Start'}</Button></div></div>;

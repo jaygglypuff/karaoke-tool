@@ -1,5 +1,5 @@
 /** What the browser checks of both versions share: a browser, a look for what is wrong with a page, and ears and eyes for the files it hands out. */
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 
@@ -34,6 +34,8 @@ export const trouble = (phone: boolean) => {
 };
 /** What FFmpeg hears in a file: one channel, 4000 values a second. */
 export const hear = (file: string) => { const b = execFileSync('ffmpeg', ['-v', 'error', '-i', file, '-vn', '-ac', '1', '-ar', '4000', '-f', 'f32le', '-'], { maxBuffer: 1e9 }); return new Float32Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.length)); };
+/** How loud FFmpeg finds a file, and its highest point between the samples. */
+export const loudness = (file: string) => { const t = spawnSync('ffmpeg', ['-hide_banner', '-nostats', '-i', file, '-vn', '-af', 'ebur128=peak=true', '-f', 'null', '-'], { maxBuffer: 1e9 }).stderr.toString(), last = (x: RegExp) => Number([...t.matchAll(x)].at(-1)?.[1]); return { lufs: last(/I:\s+(-?[\d.]+) LUFS/g), peak: last(/Peak:\s+(-?[\d.]+) dBFS/g) }; };
 /** Where five seconds of `a`, from second `at`, are found in `b`, and how alike they are (1 is the same). */
 export function match(a: Float32Array, b: Float32Array, at: number) { const n = 20_000, i0 = Math.round(at * 4000); let best = { off: 0, like: -1 }; for (let d = -2000; d <= 2000; d++) { let ab = 0, aa = 0, bb = 0; for (let i = 0; i < n; i += 3) { const x = a[i0 + i], y = b[i0 + d + i] ?? 0; ab += x * y; aa += x * x; bb += y * y; } const like = ab / Math.sqrt(aa * bb || 1); if (like > best.like) best = { off: d / 4000, like }; } return best; }
 /** How much of the lyrics on screen is in the colour of sung words, at one moment of a video. */

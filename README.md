@@ -48,7 +48,7 @@ Keep a copy of `APP_SECRET`. `PAID_APIS=off` is a lock: API keys are ignored, so
 
 Settings shows the addresses to copy. In Claude, add two custom connectors, **ACE Music** (`https://acemusic.ai/mcp`) and **Karaoke Cover Studio** (`https://your-studio/mcp`). Then:
 
-1. In the studio, add songs with their recordings and confirm your rights. They stop at **Ready for Claude**.
+1. In the studio, add songs with their recordings and confirm your rights. They stop at **Ready for Claude**. A recording is an audio file, or a video (MP4, MOV, WebM) of which only the sound is kept. A YouTube or Spotify link only tells the studio which song it is: the sound cannot be taken from there. Your own YouTube video is in YouTube Studio under **Content**, in the menu of the video, as **Download**.
 2. In a Claude chat with both connectors on, ask: *Make the covers that are waiting in my Karaoke Cover Studio.*
 3. Claude gives ACE Music your recording, has it sung as a cover with the same melody, words and order of parts, and hands both versions in. That costs 4 credits a song.
 4. Back in the studio, listen with the singer and without, approve, read through the words, and render.
@@ -64,6 +64,10 @@ Nobody has to ask in a chat. The studio can start a task in your own Claude acco
 - If Claude cannot go on, for example because the credits are used up, nothing more is started. The studio tells you why and waits until you say **Go on**. A song whose cover failed is not tried again without you.
 
 Listening, approving, reading the words and publishing stay with you. Starting a task from outside is a research preview at Anthropic, so the steps there may change.
+
+### How loud the music is
+
+Without its singer, music is softer: part of the loudness leaves with the voice. The studio therefore raises every instrumental to about the loudness of the version with the singer, by 6 dB at most, and holds back single peaks so that nothing is distorted. The times of the words stay as they are. The technical checks on the Cover tab say by how much it was raised. An instrumental that you hand in on its own, without a sung version or a singer's file next to it, stays as it is.
 
 ### If you still hear the singer
 
@@ -82,7 +86,7 @@ You can run several chats at once. Each one takes its own songs, so none is made
 
 The studio also exists as a Claude artifact: a page that opens in Claude. It uses your ACE Music and Claude plans and nothing else, so there is no extra bill.
 
-1. Add a recording you may use and confirm your rights. The page finds its tempo, key and chords, and writes the style of the cover.
+1. Add a recording you may use, as audio or as a video, and confirm your rights. The page finds its tempo, key and chords, and writes the style of the cover.
 2. On [acemusic.ai](https://acemusic.ai), have that recording sung as a cover in this style. The page shows each step. Download the version you like as MP3.
 3. In its **⋯** menu there, choose **Get stems**, then **Vocal and Instrumental** (5 credits), and download all as a ZIP.
 4. Drop both files on the song's page. They are checked and put in place, and the MP3 brings its words along.

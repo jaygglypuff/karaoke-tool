@@ -7,7 +7,7 @@ import { z } from 'zod';
 import yazl from 'yazl';
 import { insert, one, q, TextArray, tx, update, type Row } from '../db.ts';
 import { audit, emit, safeName, UserError } from '../util.ts';
-import { getAsset, openRead, saveAsset, toLocal, withTemp } from '../services/storage.ts';
+import { getAsset, openRead, saveAsset, toLocal, tooLarge, withTemp } from '../services/storage.ts';
 import { probe } from '../services/media.ts';
 import { attachSource, projectFiles } from '../jobs/handlers.ts';
 import { takeFiles, type Upload } from '../services/intake.ts';
@@ -48,7 +48,7 @@ async function files(r: FastifyRequest, fn: (file: string, name: string, fields:
   let n = 0; const fields: Record<string, string> = {};
   for await (const part of r.parts({ limits: { files: max } })) {
     if (part.type === 'field') { fields[part.fieldname] = String(part.value).slice(0, 2000); continue; }
-    await withTemp(async (dir) => { const f = join(dir, 'upload'); await pipeline(part.file, createWriteStream(f)); if (part.file.truncated) throw new UserError('That file is too large for this server.', 413); if (!(await stat(f)).size) throw new UserError('That file is empty.'); await fn(f, part.filename || 'upload', fields); }); n++;
+    await withTemp(async (dir) => { const f = join(dir, 'upload'); await pipeline(part.file, createWriteStream(f)); if (part.file.truncated) throw tooLarge(); if (!(await stat(f)).size) throw new UserError('That file is empty.'); await fn(f, part.filename || 'upload', fields); }); n++;
   }
   if (!n) throw new UserError('Choose a file first.');
 }
@@ -58,7 +58,7 @@ const form = <T>(r: FastifyRequest, max: number, fn: (given: Upload[], fields: R
   const given: Upload[] = [], fields: Record<string, string> = {};
   for await (const part of r.parts({ limits: { files: max } })) {
     if (part.type === 'field') { fields[part.fieldname] = String(part.value).slice(0, 2000); continue; } const file = join(dir, `f${given.length}`), name = part.filename || 'upload';
-    await pipeline(part.file, createWriteStream(file)); if (part.file.truncated) throw new UserError(`${name} is too large for this server.`, 413); if (!(await stat(file)).size) throw new UserError(`${name} is empty.`); given.push({ file, name });
+    await pipeline(part.file, createWriteStream(file)); if (part.file.truncated) throw tooLarge(name); if (!(await stat(file)).size) throw new UserError(`${name} is empty.`); given.push({ file, name });
   }
   if (!given.length) throw new UserError('Choose a file first.'); return fn(given, fields);
 });

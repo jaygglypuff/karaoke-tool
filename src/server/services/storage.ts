@@ -82,7 +82,8 @@ export async function withTemp<T>(fn: (dir: string) => Promise<T>): Promise<T> {
   const dir = await mkdtemp(join(tmpdir(), 'kcs-'));
   try { return await fn(dir); } finally { await rm(dir, { recursive: true, force: true }); }
 }
-export const sizeCap = () => { let n = 0; return new Transform({ transform(b, _e, cb) { n += b.length; cb(n > env.maxUploadBytes ? new UserError('That file is too large for this server.', 413) : null, b); } }); };
+export const tooLarge = (what = 'That file') => new UserError(`${what} is too large. Files can be up to ${Math.round(env.maxUploadBytes / 2 ** 20)} MB.`, 413);
+export const sizeCap = () => { let n = 0; return new Transform({ transform(b, _e, cb) { n += b.length; cb(n > env.maxUploadBytes ? tooLarge() : null, b); } }); };
 /** Downloads an address that came from outside. */
 export async function fetchTo(url: string, file: string) {
   const r = await fetchPublic(url); if (!r.ok || !r.body) throw r.status >= 500 || r.status === 429 ? new Error(`The site answered ${r.status}`) : new FatalError(`The file could not be downloaded (${r.status}). The link may have expired.`);

@@ -25,6 +25,12 @@ describe('files for one version', () => {
   test('the song itself among them does not matter', async () => { expect(await sortFiles([file('River.wav', SONG), file('River - Instrumental.wav', BAND), file('River - Vocals.wav', VOICE)], [one], 1)).toEqual([{ version: 1, music: { file: 1, late: 0 }, voice: { file: 2, late: 0 } }]); });
   test('a singer from somewhere else is left out', async () => { expect(await sortFiles([file('Instrumental.wav', BAND), file('Vocals.wav', sound(WORDS.map(([w, a, b]) => [w, a + 0.4 * Math.sin(a), b + 0.4 * Math.sin(a)]), { music: 0 }))], [one], 1)).toEqual([{ version: 1, music: { file: 0, late: 0 } }]); });
 });
+describe('a version of which only the music is here', () => {
+  const bare = { no: 3, bare: true, sound: async () => BAND };
+  test('the same music from another program is taken', async () => { expect(await sortFiles([file('Instrumental.wav', LATE)], [bare], 3)).toEqual([{ version: 3, music: { file: 0, late: 0.06 } }]); });
+  test('the singer that comes with it lies where that music does', async () => { const both = [file('Instrumental.wav', LATE), file('Vocals.wav', VOICE)], as = [{ version: 3, music: { file: 0, late: 0.06 }, voice: { file: 1, late: 0.06 } }]; expect(await sortFiles(both, [bare], 3)).toEqual(as); expect(await sortFiles(both, [two, bare])).toEqual(as); });
+  test('another recording is still refused', async () => { expect(await sortFiles([file('Instrumental.wav', AGAIN)], [bare], 3)).toMatch(/not from version 3/); });
+});
 describe('what cannot be used is explained', () => {
   const say = async (files: Given[], versions = [one], only?: number) => { const r = await sortFiles(files, versions, only); expect(typeof r).toBe('string'); return r as string; };
   test('another recording of the song', async () => { expect(await say([file('Instrumental.wav', AGAIN)], [one], 1)).toMatch(/Instrumental\.wav is not from version 1/); expect(await say([file('River.wav', SONG), file('River - Instrumental.wav', AGAIN)], [])).toMatch(/River - Instrumental\.wav.*River\.wav.*not.*same recording/); });

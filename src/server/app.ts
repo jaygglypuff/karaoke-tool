@@ -8,6 +8,7 @@ import { ZodError } from 'zod';
 import { env } from './env.ts';
 import { one } from './db.ts';
 import { UserError } from './util.ts';
+import { tooLarge } from './services/storage.ts';
 import { accountRoutes, authenticate, publicAuth } from './routes/auth.ts';
 import { projectRoutes } from './routes/projects.ts';
 import { studioRoutes } from './routes/studio.ts';
@@ -33,7 +34,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   app.setErrorHandler((e: any, r, rep) => {
     if (e instanceof UserError) return rep.code(e.status).send({ error: e.message, code: e.code });
     if (e instanceof ZodError) { const i = e.issues[0]; return rep.code(400).send({ error: i.message.startsWith('Invalid') || i.message.startsWith('Too') ? `${i.path.join(' › ') || 'Request'}: ${i.message}` : i.message, code: 'invalid' }); }
-    if (e.code === 'FST_REQ_FILE_TOO_LARGE' || e.statusCode === 413) return rep.code(413).send({ error: `That is too large. Files can be up to ${Math.round(env.maxUploadBytes / 1048576)} MB.`, code: 'too_large' });
+    if (e.code === 'FST_REQ_FILE_TOO_LARGE' || e.statusCode === 413) return rep.code(413).send({ error: tooLarge().message, code: 'too_large' });
     if (e.statusCode && e.statusCode < 500) return rep.code(e.statusCode).send({ error: e.message, code: e.code });
     r.log.error({ err: e, path: r.routeOptions.url }, 'request failed'); return rep.code(500).send({ error: 'Something went wrong on the server. It has been logged.', code: 'server' });
   });

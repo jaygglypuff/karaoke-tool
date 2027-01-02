@@ -71,6 +71,9 @@ So the studio asks for the cover **with** its singer and takes the singer out. E
   finds the offset to a fraction of a millisecond, and refuses another take, even one of the same song at the same tempo.
 - `services/models.ts` names the exact files of both models. The image brings them along; otherwise they are fetched at first use.
   A file with another checksum is never used.
+- Music without its singer is softer by what the voice brought along, often by 3 to 5 dB. `src/shared/level.ts` raises it to the loudness of the
+  version with the singer: by 6 dB at most, not at all below half a decibel, and with a look-ahead limiter that keeps peaks under -1 dB
+  true peak. It moves no sound in time, so the words still fit. MP3 and lossless file get the same gain, and the quality report names it.
 
 ## Lyric synchronization
 
@@ -173,7 +176,7 @@ Claude agents and a stand-in ACE Music; it needs the `claude` command and uses y
 |---|---|
 | PostgreSQL | IndexedDB (`store.ts`), shared by all tabs |
 | `nextStep()` and the worker | The same `nextStep()` (`rules.ts`) and one worker for all tabs, held by a browser lock (`jobs.ts`). If its tab closes, another one takes over |
-| FFmpeg | Mediabunny and WebCodecs in two web workers (`analysis.worker.ts`, `video.worker.ts`) |
+| FFmpeg | Mediabunny and WebCodecs in two web workers (`analysis.worker.ts`, `video.worker.ts`). Of a video given as the recording, `src/shared/unwrap.ts` copies the sound out, without decoding the picture |
 | The model that takes the singer out | None. The user adds the files of ACE Music's own split, which `studio.ts` sorts and checks with `take.ts` |
 | The model that hears the words | A smaller one (wav2vec2, 95 MB) in `timer.worker.ts`. Claude does not serve model files as part of a page, so the user downloads it and adds it, once on each device. Its size and checksum are checked. Without it, times are estimated by `sync.ts` |
 | Claude API for arrangements | `claude.sample`, which uses the reader's own plan and asks them first. Without it: the same rule-based arranger |
@@ -188,3 +191,7 @@ sites. `vite.artifact.config.ts` builds it with relative addresses, because Clau
 
 `src/web`. One shell renders either the desktop or the phone layout around the same mounted page, so turning a phone
 never loses a form. Live updates invalidate queries; nothing polls. Saves carry the version they started from.
+
+A recording may be a video. Its sound is taken out in the browser (`sendRecording` in `api.ts`), because a film can be a hundred times
+bigger than its sound and would not fit through the upload limit. What the browser cannot open goes to the server as it is, and
+`soundOf()` in `services/media.ts` does the same with FFmpeg.

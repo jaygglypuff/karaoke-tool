@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { env } from '../env.ts';
 import { insert, one, q, TextArray, tx, update } from '../db.ts';
 import { audit, emit, seal, UserError } from '../util.ts';
-import { storageTrouble, withTemp } from '../services/storage.ts';
+import { storageTrouble, tooLarge, withTemp } from '../services/storage.ts';
 import { openRecordings, parseVideoTitle, resolveUrl, search, similar, STREAMING } from '../services/discovery.ts';
 import { fromFile, fromLines, type BulkRow } from '../services/bulk.ts';
 import { aceAccount, checkKey, recentTasks } from '../services/ace.ts';
@@ -96,7 +96,7 @@ export function studioRoutes(app: FastifyInstance) {
   app.post('/api/batches/:id/audio', async (r) => {
     const b = await one('SELECT * FROM batches WHERE id=$1 AND user_id=$2', [Id.parse((r.params as any).id), r.user.id]), o = r.query as Record<string, string>; if (!b) throw new UserError('Batch not found.', 404); const f = await r.file(); if (!f) throw new UserError('Choose a file first.');
     return withTemp(async (dir) => {
-      const file = join(dir, 'upload'); await pipeline(f.file, createWriteStream(file)); if (f.file.truncated) throw new UserError('That file is too large for this server.', 413);
+      const file = join(dir, 'upload'); await pipeline(f.file, createWriteStream(file)); if (f.file.truncated) throw tooLarge();
       const guess = parseVideoTitle(f.filename.replace(/\.\w+$/, '').replace(/_/g, ' ').replace(/^\d{1,3}[\s.-]+/, '')), open = await q(`SELECT p.*, s.title, s.artist FROM projects p JOIN songs s ON s.id=p.song_id WHERE p.batch_id=$1 AND p.source_asset_id IS NULL`, [b.id]);
       const best = open.map((p) => ({ p, s: guess.artist && p.artist ? 0.7 * similar(guess.title, p.title) + 0.3 * similar(guess.artist, p.artist) : similar(guess.title, p.title) })).sort((x, y) => y.s - x.s), clear = best[0]?.s > 0.8 && (best[1]?.s ?? 0) < best[0].s;
       let p = clear ? best[0].p : undefined, created = false;

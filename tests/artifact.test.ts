@@ -3,7 +3,7 @@ import { mkdtempSync, openAsBlob, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, expect, test, vi } from 'vitest';
-import { Account, audio, device, Disk } from './support/device.ts';
+import { Account, audio, device, film, Disk } from './support/device.ts';
 afterAll(() => vi.unstubAllGlobals());
 const settle = (ms = 250) => new Promise((r) => setTimeout(r, ms));
 
@@ -22,6 +22,13 @@ test('a file is still here after the user has deleted it from their computer', a
 test('cancelling stops the work and leaves no files behind', async () => {
   let stopped = false; const a = await device({ engine: { video: (o) => new Promise((_, no) => o.signal.addEventListener('abort', () => { stopped = true; no(new Error('stopped')); })) } }), id = await a.make({ to: 'cover' }); await a.words(id, 'One line'); await a.until('rendering', async () => (await a.song(id)).jobs.some((j: any) => j.type === 'render' && j.status === 'running')); await a.act(id, 'cancel'); await a.until('stopped', () => stopped); await settle(50);
   const s = a.store.getSong(id)!; expect(s.status).toBe('cancelled'); expect(s.jobs).toHaveLength(0); for (const x of Object.keys(s.assets)) expect(a.store.has(x), 'every file a song names is here').toBe(true); await a.act(id, 'delete'); expect(await a.get('/api/assets?kind=source,instrumental,video')).toHaveLength(0);
+});
+test('the recording may be a video: its sound is kept, and another device knows the same video again', async () => {
+  const acc = new Account(), a = await device({ account: acc }), { id } = await a.call('POST', '/api/projects', { song: { title: 'River Song', artist: 'Test Artist' }, auto: true, rights: { basis: 'owner', confirmed: true } }); await a.send(`/api/projects/${id}/source`, film(60, 'clip', 'My clip.MP4')); await a.until('analyzed', async () => (await a.song(id)).status === 'awaiting_cover');
+  const s = await a.song(id); expect(s.source).toMatchObject({ filename: 'My clip.mp3', mime: 'audio/mpeg', duration_sec: 60 }); expect(await (await a.store.getFile(s.source.id))!.text()).toMatch(/^AUDIO\|mp3\|60\|clip sound/); await a.until('in the account', () => acc.docs.get(id)?.song);
+  const b = await device({ account: acc }); await b.until('arrived', () => b.store.getSong(id)?.away); expect((await b.song(id)).missing, 'the file that the user has').toEqual(['My clip.MP4']); await expect(b.send(`/api/projects/${id}/files`, film(61, 'another clip'))).rejects.toThrow(/another clip\.mp4 is not one of the files/);
+  await b.send(`/api/projects/${id}/files`, film(60, 'clip', 'renamed.mp4')); await b.until('here as well', async () => (await b.song(id)).status === 'awaiting_cover'); expect(await (await b.store.getFile(s.source.id))!.text()).toMatch(/clip sound/); expect((await b.song(id)).missing ?? []).toEqual([]);
+  const other = await a.call('POST', '/api/projects', { song: { title: 'Long', artist: 'A' }, rights: { basis: 'owner', confirmed: true } }); await expect(a.send(`/api/projects/${other.id}/source`, film(500, 'long'))).rejects.toThrow(/9 minutes long/);
 });
 test('a backup opens on an empty device with everything in it, and only once', async () => {
   const a = await device(), id = await a.make(), before = await a.song(id), zip = await a.backup.pack(a.store.allSongs(), true), b = await device(); expect(await b.send('/api/restore', new File([zip], 'backup.zip'))).toMatchObject({ added: [id], kept: 0 }); const s = await b.song(id);

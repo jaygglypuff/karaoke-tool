@@ -10,6 +10,7 @@ export interface Measured {
   warnings?: string[];
   /** The words are timed on the singer of this very version, so its length need not be that of the recording. Left out for what the studio has ordered itself. */ sung?: boolean;
   /** Seconds of words that were heard in the music, if it was listened to. */ words?: number;
+  /** By how many dB it was made louder, because the music of a song is softer without its singer. */ raised?: number;
 }
 /** Technical checks. They find broken files, not bad music: a person still has to listen. */
 export function grade(m: Measured): Qc {
@@ -20,7 +21,7 @@ export function grade(m: Measured): Qc {
     if (m.sung) add('duration', 'Length', off < 0.04 ? 'pass' : m.duration < m.expected * 0.6 ? 'fail' : 'warn', `${m.duration.toFixed(1)} s, your recording ${m.expected.toFixed(1)} s. The words are timed on this version.`);
     else add('duration', 'Length', off < 0.08 ? 'pass' : off < 0.3 ? 'warn' : 'fail', `${m.duration.toFixed(1)} s, requested ${m.expected.toFixed(0)} s`);
   } else add('duration', 'Length', m.duration >= 25 ? 'pass' : 'fail', `${m.duration.toFixed(1)} s`);
-  add('loudness', 'Loudness', !Number.isFinite(m.integrated) || m.integrated < -40 ? 'fail' : m.integrated < -24 || m.integrated > -7 ? 'warn' : 'pass', `${m.integrated} LUFS integrated`);
+  add('loudness', 'Loudness', !Number.isFinite(m.integrated) || m.integrated < -40 ? 'fail' : m.integrated < -24 || m.integrated > -7 ? 'warn' : 'pass', `${m.integrated} LUFS integrated${m.raised ? `. Raised by ${m.raised} dB, so that it is about as loud as the version with the singer` : ''}`);
   add('peak', 'True peak', m.truePeak > 1.5 ? 'warn' : 'pass', `${m.truePeak} dBTP`);
   add('clipping', 'Clipping', m.flat > 20 ? 'fail' : m.flat > 3 ? 'warn' : 'pass', m.flat > 3 ? `Flattened peaks found (flat factor ${m.flat.toFixed(1)})` : 'No runs of flattened peaks');
   const middle = m.gaps.filter(([s, e]) => s > 1 && e < m.duration - 1), silent = m.gaps.reduce((n, [s, e]) => n + e - s, 0);

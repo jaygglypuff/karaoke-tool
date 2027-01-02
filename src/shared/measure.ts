@@ -29,16 +29,18 @@ export function integratedLoudness(ch: Channels, rate: number): number {
   const gate = level(mean(loud)) - 10; return level(mean(loud.filter((p) => level(p) > gate)));
 }
 
+const T = 16, TAPS = [1, 2, 3].map((p) => { const f = new Float64Array(T * 2); let sum = 0; for (let k = 0; k < T * 2; k++) { const t = k - T + 1 - p / 4, w = 0.5 + 0.5 * Math.cos((Math.PI * t) / (T + 0.5)); f[k] = (t ? Math.sin(Math.PI * t) / (Math.PI * t) : 1) * w; sum += f[k]; } return f.map((v) => v / sum); });
+/** Gives the level at each sample and at three points between it and the next one. A peak between samples far above its neighbours does not occur in music, so stretches below `near` are skipped. */
+export function between(x: Float32Array, near: number, each: (i: number, level: number) => void): void {
+  for (let i = 0, e = x.length - T; i < x.length; i++) {
+    const a = Math.abs(x[i]); if (a < near && !(Math.abs(x[i + 1]) >= near)) continue; each(i, a); if (i < T || i >= e) continue;
+    for (const f of TAPS) { let v = 0; for (let k = 0; k < T * 2; k++) v += f[k] * x[i - T + 1 + k]; each(i, v < 0 ? -v : v); }
+  }
+}
 /** The highest level between the samples too, found by oversampling four times. */
 export function truePeak(ch: Channels): number {
-  const T = 16, taps = [1, 2, 3].map((p) => { const f = new Float64Array(T * 2); let sum = 0; for (let k = 0; k < T * 2; k++) { const t = k - T + 1 - p / 4, w = 0.5 + 0.5 * Math.cos((Math.PI * t) / (T + 0.5)); f[k] = (t ? Math.sin(Math.PI * t) / (Math.PI * t) : 1) * w; sum += f[k]; } return f.map((v) => v / sum); });
   let top = 0; for (const x of ch) for (const v of x) if (Math.abs(v) > top) top = Math.abs(v);
-  const near = top * 0.5; // a peak between samples far above its neighbours does not occur in music, so quiet stretches are skipped
-  for (const x of ch) for (let i = T, e = x.length - T; i < e; i++) {
-    if (Math.abs(x[i]) < near && Math.abs(x[i + 1]) < near) continue;
-    for (const f of taps) { let v = 0; for (let k = 0; k < T * 2; k++) v += f[k] * x[i - T + 1 + k]; if (v < 0) v = -v; if (v > top) top = v; }
-  }
-  return 20 * Math.log10(top);
+  const near = top * 0.5; for (const x of ch) between(x, near, (_, v) => { if (v > top) top = v; }); return 20 * Math.log10(top);
 }
 
 /** FFmpeg's "flat factor": how long the signal stays stuck at its highest and lowest value, in dB. Zero when it never does. */

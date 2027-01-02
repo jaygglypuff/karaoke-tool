@@ -137,11 +137,11 @@ export async function resolveUrl(input: string): Promise<Resolved> {
     const o = await getJson(`https://soundcloud.com/oembed?format=json&url=${encodeURIComponent(u.href)}`).catch(gone('SoundCloud'));
     return after('SoundCloud', parseVideoTitle(o.title.replace(/ by [^-]+$/, ''), o.author_name), { artworkUrl: o.thumbnail_url });
   }
-  if (/\.(mp3|wav|flac|m4a|ogg|aac|aiff?)$/i.test(u.pathname)) {
+  const kind = u.pathname.match(/\.(?:(mp3|wav|flac|m4a|ogg|aac|aiff?)|mp4|m4v|mov|webm)$/i); if (kind) {
     const name = decodeURIComponent(u.pathname.split('/').pop()!).replace(/\.\w+$/, '').replace(/_/g, ' ');
-    return { platform: 'Audio file', query: parseVideoTitle(name), candidates: [], directAudio: true, note: 'This address is an audio file. It can be used as the source once you confirm your rights.' };
+    return { platform: kind[1] ? 'Audio file' : 'Video file', query: parseVideoTitle(name), candidates: [], directAudio: true, note: kind[1] ? 'This address is an audio file. It can be used as the recording once you confirm your rights.' : 'This address is a video. Its sound can be used as the recording once you confirm your rights.' };
   }
-  throw new UserError('That site is not supported. Use YouTube, YouTube Music, Spotify, Apple Music, Deezer, SoundCloud, or a direct link to an audio file.');
+  throw new UserError('That site is not supported. Use YouTube, YouTube Music, Spotify, Apple Music, Deezer, SoundCloud, or a direct link to an audio or video file.');
 }
 let spot: { token: string; until: number } | null = null;
 async function spotifyTrack(id: string) {
