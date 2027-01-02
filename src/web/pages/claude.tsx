@@ -9,9 +9,9 @@ import { Frame } from './auth.tsx';
 const NEXT = 'kcs_next';
 export const takeNext = () => { const n = sessionStorage.getItem(NEXT); if (n) sessionStorage.removeItem(NEXT); return n?.startsWith('/authorize?') ? n : null; };
 
-export function CopyText({ text, label, long }: { text: string; label: string; long?: boolean }) {
+export function CopyText({ text, label, long }: { text: string; label: string; /** More than a line or two. `whole`: all of it can be seen without scrolling. */ long?: boolean | 'whole' }) {
   const [done, set] = useState(false);
-  return <div className={`copy ${long ? 'long' : ''}`}><code tabIndex={long ? 0 : undefined}>{text}</code><Button small icon={done ? <Tick size={14} /> : <Copy size={14} />} aria-label={`Copy ${label}`} onClick={() => navigator.clipboard.writeText(text).then(() => { set(true); setTimeout(() => set(false), 2000); }, () => toast('Select the text and copy it', 'bad'))}>{done ? 'Copied' : 'Copy'}</Button></div>;
+  return <div className={`copy ${long ? 'long' : ''} ${long === 'whole' ? 'whole' : ''}`}><code tabIndex={long === true ? 0 : undefined}>{text}</code><Button small icon={done ? <Tick size={14} /> : <Copy size={14} />} aria-label={`Copy ${label}`} onClick={() => navigator.clipboard.writeText(text).then(() => { set(true); setTimeout(() => set(false), 2000); }, () => toast('Select the text and copy it', 'bad'))}>{done ? 'Copied' : 'Copy'}</Button></div>;
 }
 export const AskClaude = ({ text }: { text: string }) => <><p className="dim">Paste this into a Claude chat:</p><CopyText text={text} label="the request" /><p className="hint">You can also <Link to="/settings">let Claude start by itself</Link>. Then you never copy this again.</p></>;
 

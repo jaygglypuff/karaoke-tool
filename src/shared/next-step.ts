@@ -19,6 +19,8 @@ export interface Snapshot {
   reproduce?: boolean;
   /** Its recording has been split into music and singer. */
   parts?: boolean;
+  /** Other new music that was made from it is still being compared with it. */
+  comparing?: boolean;
   /** Words that nobody gives are written down from the singing. `why`: that was tried, and could not be done. Absent in a studio that cannot do it. */
   words?: { why: string | null };
   /** The words are those that the studio wrote down. */
@@ -50,6 +52,7 @@ export function nextStep(s: Snapshot): Step {
   if (s.cover.status === 'splitting') return { status: 'generating', enqueue: 'split' };
   if (s.cover.status === 'failed') return { status: 'failed', note: s.cover.error ?? 'The last cover could not be generated.' };
   if (!s.cover.approved) {
+    if (s.comparing) return { status: 'generating', note: 'One version is ready. When the rest has been compared with your recording, the closest one is used.', ...write };
     if (s.auto && s.cover.qc !== 'fail') return { status: 'generating', approve: true };
     return { status: 'awaiting_review', note: s.cover.qc === 'fail' ? 'Quality checks found a problem. Listen before you decide.' : 'Listen to the whole track, then approve it or try again.', ...write };
   }

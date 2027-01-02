@@ -2,11 +2,12 @@ import { expect, test } from 'vitest';
 import { nextStep, type Snapshot } from '../src/shared/next-step.ts';
 import { clearWinner, parseVideoTitle, rank } from '../src/server/services/discovery.ts';
 import { fromLines, fromTable, parseCsv, rightsBasis } from '../src/server/services/bulk.ts';
+import { draftMetadata } from '../src/server/services/publish.ts';
 import { mergeLines, parseLyrics, splitLine, timingProblems, toLrc, toSrt, spreadWords } from '../src/shared/lyrics.ts';
 import { TEMPLATES, frameSize } from '../src/shared/design.ts';
 import { DesignSchema } from '../src/shared/schema.ts';
 import { paginate } from '../src/shared/karaoke.ts';
-import { closer, closest, grade, type Fitting, type Measured } from '../src/shared/quality.ts';
+import { closer, closest, goOnWith, grade, moments, type Fitting, type Measured } from '../src/shared/quality.ts';
 import type { Line } from '../src/shared/types.ts';
 
 const base: Snapshot = { paused: false, cancelled: false, auto: false, api: true, song: { confirmed: true, candidates: 0, searched: true }, source: true, sourceUrl: false, rights: true, analyzed: true, detailWanted: false, prompt: true, cover: { status: 'ready', approved: true, qc: 'pass' }, making: false, problem: null, wantsVideo: true, lyrics: true, lyricsReviewed: true, synced: true, syncCurrent: true, render: 'none', liveJob: null, failedJob: null };
@@ -53,11 +54,39 @@ test('music that was made again says what is different from the recording, and w
   for (const harmony of [0.95, 0.1, null]) expect(check({ harmony, up: 2 }, 'harmony')).toMatchObject({ status: 'fail', detail: expect.stringMatching(/2 keys higher.*out of tune/) }); expect(check({ harmony: 0.1, up: 11 }, 'harmony').detail).toMatch(/1 key lower/);
   expect(grade({ ...m, fit }).verdict).toBe('pass'); expect(grade({ ...m, fit }).checks.find((c) => c.id === 'duration')).toMatchObject({ status: 'pass', detail: expect.stringMatching(/170.0 s.*180.0 s/) }); expect(grade({ ...m, fit: { ...fit, harmony: 0.1 } }).verdict).toBe('fail'); expect(grade({ ...m, expected: 170 }).checks.map((c) => c.id)).toEqual(['integrity', 'duration', 'loudness', 'peak', 'clipping', 'silence', 'ending', 'instrumental']);
 });
+const qc = (x: Partial<Fitting>, verdict: 'pass' | 'warn' | 'fail' = 'warn') => ({ verdict, checks: [], fit: { found: 1, pace: 1, up: 0, left: [], added: [], unsung: 0, harmony: 1, score: 3, ...x } as Fitting });
+test('a song goes on with the version that comes closest, whichever of them is ready first', () => {
+  const v = (n: number, x: Partial<Fitting> = {}, from = 'mine') => ({ id: `v${n}`, version_no: n, source_asset_id: from, qc: qc(x) as any }), far = { unsung: 8 }, one = v(1), two = v(2, far), three = v(3, { pace: 1.02 }), four = v(4, far), other = v(1, {}, 'another recording'), sung = { ...one, qc: { verdict: 'pass', checks: [] } };
+  expect(goOnWith([two, three], two, three)).toBe(three); expect(goOnWith([three, four], three, four)).toBe(three); expect(goOnWith([two, four], four, two)).toBe(four); // of two that are as close, the one in use stays
+  expect(goOnWith([one, two, three, four], two, two)).toBe(three); // the one that was waited for is ready last. The older one was passed over when more was added
+  expect(goOnWith([one, two, three, four], two, four)).toBe(two); // somebody has taken this one although another comes closer
+  expect(goOnWith([other, four], other, four)).toBe(four); expect(goOnWith([sung, four], sung, four)).toBe(four); // nothing to compare them by
+});
+test('a re-produced song asks somebody to listen, or goes on by itself, only when all its new music has been compared', () => {
+  const made = { reproduce: true, parts: true, prompt: false, comparing: true }, ready = (o = {}) => ({ status: 'ready', approved: false, qc: 'pass' as const, ...o }), wait = { status: 'generating', note: 'One version is ready. When the rest has been compared with your recording, the closest one is used.' };
+  for (const auto of [true, false]) { expect(step({ ...made, auto, cover: ready() })).toEqual(wait); expect(step({ ...made, auto, cover: ready({ qc: 'fail' }) })).toEqual(wait); expect(step({ ...made, auto, cover: ready({ approved: true }), render: 'done' })).toEqual({ status: 'completed' }); }
+  expect(step({ ...made, comparing: false, auto: true, cover: ready() })).toEqual({ status: 'generating', approve: true }); expect(step({ ...made, comparing: false, cover: ready() }).status).toBe('awaiting_review');
+  expect(step({ ...made, lyrics: false, lyricsReviewed: false, words: { why: null }, cover: ready() })).toEqual({ ...wait, enqueue: 'words' }); // its words are written meanwhile
+});
 test('of two versions the one that comes closer to the recording is known', () => {
-  const qc = (x: Partial<Fitting>, verdict: 'pass' | 'warn' | 'fail' = 'warn') => ({ verdict, checks: [], fit: { found: 1, pace: 1, up: 0, left: [], added: [], unsung: 0, harmony: 1, score: 3, ...x } as Fitting }), same = qc({});
+  const same = qc({});
   for (const x of [{ score: 2.6 }, { pace: 1.04 }, { pace: 0.96 }, { up: 1 }, { added: [[100, 120]] as [number, number][] }, { unsung: 8 }]) { expect(closer(same, qc(x))).toBe(true); expect(closer(qc(x), same)).toBe(false); }
   expect(closer(same, qc({}))).toBe(false); expect(closer(qc({ score: 2 }), qc({}, 'fail'))).toBe(true); expect(closer(qc({}, 'fail'), qc({ score: 2 }))).toBe(false); expect(closer({ verdict: 'pass', checks: [] }, { verdict: 'warn', checks: [] })).toBe(true); expect(closer(same, null)).toBe(true);
   const of = (...all: [string, ReturnType<typeof qc> | null][]) => closest(all.map(([id, q]) => ({ id, qc: q })))?.id; expect(of(['a', qc({ pace: 1.04 })], ['b', qc({})], ['c', qc({ unsung: 8 })])).toBe('b'); expect(of(['a', same], ['b', qc({})])).toBe('a'); expect(of(['a', null], ['b', qc({}, 'fail')], ['c', qc({ score: 1.6 })])).toBe('c'); expect(of()).toBeUndefined(); expect(of(['a', null])).toBeUndefined();
+});
+test('a moment of the recording is found again in music that leaves parts out and has others', () => {
+  // the recording: 8 s of opening that are left out, 92 s, 14 s that are left out, 91 s. The new music: the same 5 % faster, with 6 s of its own in the middle and 10 s at the end
+  const R = 205, m = moments([[8, 100, 0, 87.6], [114, 205, 93.6, 180.3]], R, 190.3), to = (t: number) => m.place(t / R), from = (t: number) => m.share(t) * R;
+  for (const [there, here] of [[8, 0], [50, 40], [99, 86.6], [114, 93.6], [150, 127.9], [204, 179.3]]) { expect(to(there)).toBeCloseTo(here, 1); expect(from(to(there))).toBeCloseTo(there, 1); }
+  expect(to(3)).toBe(0); expect(to(107)).toBe(93.6); expect(from(90)).toBeCloseTo(114, 9); expect(from(185)).toBeCloseTo(R, 9); // what is only in one of them: the next moment that is in both, and the end stays the end
+  expect(moments([[8, 200, 0, 190]], 212, 197).share(195) * 212).toBeCloseTo(205, 5); // another ending: as far into it
+  const same = moments([[0, 200, 0, 200]], 200, 200); for (const x of [0, 0.25, 1]) { expect(same.place(x)).toBeCloseTo(200 * x, 5); expect(same.share(200 * x)).toBeCloseTo(x, 5); }
+});
+test('a video is announced as what it is: music to sing to, or the original singer with new music', () => {
+  const song = { title: 'River Song', artist: 'Test Artist', year: 1971, genre: 'Folk' }, say = (sound?: 'singer' | 'music') => draftMetadata(song, { duration_sec: 185, origin: sound ? 'reproduced' : 'external' }, sound ? undefined : { name: 'Nylon' }, null, sound), today = say(), alone = say('music'), own = say('singer');
+  expect([today.title, alone.title, own.title]).toEqual(['River Song – Test Artist (Karaoke Instrumental Cover)', 'River Song – Test Artist (Karaoke Instrumental Cover)', 'River Song – Test Artist (Lyric Video)']);
+  expect(today.description).toMatch(/^Karaoke version of "River Song", originally performed by Test Artist \(1971\)\.\nNylon arrangement, 3:05\.\n/); expect(alone.description).toMatch(/^Karaoke version of "River Song", originally performed by Test Artist \(1971\)\.\nThe original arrangement, played again, 3:05\.\n/); expect(own.description).toMatch(/^Lyric video of "River Song", performed by Test Artist \(1971\)\.\nThe original arrangement, played again, 3:05\.\n/);
+  for (const x of [today, alone]) expect(x.tags).toEqual(expect.arrayContaining(['river song karaoke', 'instrumental', 'sing along'])); expect(own.tags).toEqual(['river song', 'test artist', 'river song lyrics', 'lyrics', 'lyric video', 'folk']); for (const x of [today, alone, own]) expect(x.description).toContain('generated with ACE Music'); expect(own.playlist).toBe('Lyric videos');
 });
 test('versions are told apart and close calls are left to a person', () => {
   const f = (title: string, artist: string, version = 'studio', durationSec = 200) => ({ id: title + artist + durationSec, title, artist, version, durationSec, origin: 'x' });

@@ -12,7 +12,7 @@ const again = (what: string) => (s: Named, version: number) => safeName(`${songN
 export const remadeName = again('New Instrumental'), mixName = again('New Instrumental with Singer');
 export const originalMusicName = (s: Named) => safeName(`${songName(s)} - Original Instrumental`), originalVoiceName = (s: Named) => safeName(`${songName(s)} - Original Vocals`);
 export const karaokeName = (s: Named) => safeName(`${songName(s)} - Karaoke`);
-export const videoTag = (d: { resolution: string; aspect: string }, preview: boolean) => (preview ? ' preview' : ` ${d.resolution}${d.aspect === '16:9' ? '' : ` ${d.aspect.replace(':', 'x')}`}`);
+export const videoTag = (d: { resolution: string; aspect: string; sound?: 'singer' | 'music' }, preview: boolean) => (d.sound === 'singer' ? ' with Singer' : '') + (preview ? ' preview' : ` ${d.resolution}${d.aspect === '16:9' ? '' : ` ${d.aspect.replace(':', 'x')}`}`);
 export const withoutExt = (name: string) => name.replace(/\.[a-z0-9]{1,5}$/i, '');
 /** "03 - Artist - Title.mp3" → artist and title. A guess for the user to correct, never a lookup. */
 export function guessSong(file: string): { artist: string; title: string } {

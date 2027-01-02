@@ -20,6 +20,8 @@ export interface Design {
   brand: { text: string; logoAssetId: string | null; corner: 'tl' | 'tr' | 'bl' | 'br' };
   fades: { audioIn: number; audioOut: number; videoIn: number; videoOut: number };
   progressBar: boolean;
+  /** Only in the order for a video, and only if its version has the original singer: whether they are heard in it. It is chosen for the song, not for its look. */
+  sound?: 'singer' | 'music';
 }
 export const FONTS = ['Poppins', 'Playfair Display', 'Oswald', 'Nunito', 'Lora', 'Bebas Neue'] as const;
 

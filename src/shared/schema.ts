@@ -27,4 +27,5 @@ export const SongEdit = z.object({
 export const SettingsSchema = z.object({
   /** How the music is made. arrange: a cover with a written style. reproduce: the recording's own music through ACE Music's Cover, without any text, and its own singer on top. */ workflow: z.enum(['arrange', 'reproduce']),
   preference: z.string().max(300), instruction: z.string().max(500), melodyRole: z.enum(['guide', 'lead', 'space']), referenceMode: z.enum(['score', 'audio']), lossless: z.enum(['flac', 'wav']).nullable(), wantsVideo: z.boolean(), detailed: z.boolean(), outputFolder: z.string().max(300),
+  /** What the video of a re-produced song plays. Left out, it is the original singer on the new music. */ videoSound: z.enum(['singer', 'music']),
 }).partial();

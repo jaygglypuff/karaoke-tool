@@ -7,6 +7,7 @@ export interface Fitting {
   /** What it leaves out, in seconds of the recording, and what it has more, in its own. */ left: Span[]; added: Span[]; /** Seconds of singing that have no place in it. */ unsung: number;
   /** How well the original singer fits it, as a share of how well they fit their own music. Null if too few notes are sung. */ harmony: number | null;
   /** How much its beats, notes and chords speak for it, all along the recording. */ score: number;
+  /** Where each stretch of the recording is in it, in seconds: from, to, and the same two there. */ same?: [number, number, number, number][];
 }
 /** What was measured in a finished file, by FFmpeg on a server or by the browser itself. */
 export interface Measured {
@@ -60,4 +61,12 @@ export function closer(a: Qc, b: Qc | null | undefined): boolean {
 }
 /** The version that comes closest to the recording, of those that have been compared with it. */
 export const closest = <T extends { qc: Qc | null }>(versions: T[]) => versions.reduce<T | undefined>((best, v) => (v.qc && (!best || closer(v.qc, best.qc)) ? v : best), undefined);
+/** The version that a song goes on with when `done` gets ready: of this one and the one in use, the one that comes closer to the recording. Two can be worked on at the same time. So if `done` is the one in use, later ones may have been ready before it, and they count too. Whatever was passed over before that stays out of it. What was made in the other way, or from another recording, cannot be compared and gives way. */
+export const goOnWith = <T extends { id: string; version_no: number; source_asset_id: string | null; qc: Qc | null }>(ready: T[], use: T, done: T): T =>
+  closest([use, ...ready.filter((v) => v.id === done.id || (use.id === done.id && v.version_no > done.version_no))].filter((v) => v.qc?.fit && v.source_asset_id === done.source_asset_id)) ?? done;
+/** The same moment of a song, in the recording and in music that was made again from it. `share` is how far into the recording a second of the new music is, and `place` is the way back. Inside a part that only one of them has, it is the next moment that is in both. */
+export function moments(same: NonNullable<Fitting['same']>, recording: number, made: number): { share: (t: number) => number; place: (share: number) => number } {
+  const over = (k: 0 | 2, end: number) => (t: number) => { const j = k ? 0 : 2, x = same.find((s) => t < s[k + 1]), z = same.at(-1)!; return x ? x[j] + Math.max(0, (t - x[k]) / (x[k + 1] - x[k])) * (x[j + 1] - x[j]) : Math.min(end, z[j + 1] + t - z[k + 1]); }, there = over(0, made), back = over(2, recording);
+  return { share: (t) => back(t) / recording, place: (share) => there(share * recording) };
+}
 export const worst = (checks: QcCheck[]): Qc['verdict'] => (checks.some((c) => c.status === 'fail') ? 'fail' : checks.some((c) => c.status === 'warn') ? 'warn' : 'pass');

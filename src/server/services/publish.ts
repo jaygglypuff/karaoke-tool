@@ -21,12 +21,13 @@ export function metadataProblems(platform: string, m: Metadata): string[] {
   } else if (m.visibility === 'unlisted') p.push('Facebook Pages have no "unlisted" setting. Choose public or private (saved as an unpublished draft).');
   return p;
 }
-export function draftMetadata(song: Row, cover: Row, prompt: Row | undefined, rights: any): Metadata {
-  const title = `${song.title}${song.artist ? ` – ${song.artist}` : ''} (Karaoke Instrumental Cover)`.slice(0, 100), dir = prompt?.name ? `${prompt.name} arrangement` : 'New arrangement';
+/** `sound` says whether the original singer is heard in the video. Nobody can sing to that one as to a karaoke version, so it is not called that. */
+export function draftMetadata(song: Row, cover: Row, prompt: Row | undefined, rights: any, sound?: 'singer' | 'music'): Metadata {
+  const own = sound === 'singer', title = `${song.title}${song.artist ? ` – ${song.artist}` : ''} (${own ? 'Lyric Video' : 'Karaoke Instrumental Cover'})`.slice(0, 100), dir = cover.origin === 'reproduced' ? 'The original arrangement, played again' : prompt?.name ? `${prompt.name} arrangement` : 'New arrangement';
   return {
-    title, categoryId: '10', visibility: 'private', playlist: 'Karaoke covers', madeForKids: false,
-    description: [`Karaoke version of "${song.title}"${song.artist ? `, originally performed by ${song.artist}${song.album || song.year ? ` (${[song.album, song.year].filter(Boolean).join(', ')})` : ''}` : ''}.`, ...(song.writers ? [`${creditOf(song)}.`] : []), ...(song.about ? ['', song.about, ''] : []), `${dir}, ${Math.floor(cover.duration_sec / 60)}:${String(Math.floor(cover.duration_sec % 60)).padStart(2, '0')}.`, '', 'The instrumental was generated with ACE Music and the video was made in Karaoke Cover Studio.', rights?.credit ? `\n${rights.credit}` : ''].join('\n').trim(),
-    tags: [...new Set([song.title, song.artist, `${song.title} karaoke`, 'karaoke', 'instrumental', 'karaoke with lyrics', 'sing along', song.genre, prompt?.name].filter(Boolean).map((t: string) => t.toLowerCase().slice(0, 60)))],
+    title, categoryId: '10', visibility: 'private', playlist: own ? 'Lyric videos' : 'Karaoke covers', madeForKids: false,
+    description: [`${own ? 'Lyric video' : 'Karaoke version'} of "${song.title}"${song.artist ? `, ${own ? '' : 'originally '}performed by ${song.artist}${song.album || song.year ? ` (${[song.album, song.year].filter(Boolean).join(', ')})` : ''}` : ''}.`, ...(song.writers ? [`${creditOf(song)}.`] : []), ...(song.about ? ['', song.about, ''] : []), `${dir}, ${Math.floor(cover.duration_sec / 60)}:${String(Math.floor(cover.duration_sec % 60)).padStart(2, '0')}.`, '', 'The instrumental was generated with ACE Music and the video was made in Karaoke Cover Studio.', rights?.credit ? `\n${rights.credit}` : ''].join('\n').trim(),
+    tags: [...new Set([song.title, song.artist, ...(own ? [`${song.title} lyrics`, 'lyrics', 'lyric video'] : [`${song.title} karaoke`, 'karaoke', 'instrumental', 'karaoke with lyrics', 'sing along']), song.genre, prompt?.name].filter(Boolean).map((t: string) => t.toLowerCase().slice(0, 60)))],
   };
 }
 

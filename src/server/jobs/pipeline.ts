@@ -8,7 +8,7 @@ import { aceAccount } from '../services/ace.ts';
 import { discard, enqueue, enqueueFit, enqueueSplit, NEEDED, PIPELINE } from './queue.ts';
 import { nextStep, type Snapshot } from '../../shared/next-step.ts';
 
-export interface ProjectSettings { workflow?: 'arrange' | 'reproduce'; preference?: string; instruction?: string; melodyRole?: 'guide' | 'lead' | 'space'; referenceMode?: 'score' | 'audio'; lossless?: 'flac' | 'wav' | null; wantsVideo?: boolean; detailed?: boolean; sourceUrl?: string; sourceNote?: string; outputFolder?: string; skipIdentify?: boolean }
+export interface ProjectSettings { workflow?: 'arrange' | 'reproduce'; preference?: string; instruction?: string; melodyRole?: 'guide' | 'lead' | 'space'; referenceMode?: 'score' | 'audio'; lossless?: 'flac' | 'wav' | null; wantsVideo?: boolean; videoSound?: 'singer' | 'music'; detailed?: boolean; sourceUrl?: string; sourceNote?: string; outputFolder?: string; skipIdentify?: boolean }
 
 export const isReproduced = (p: { settings: ProjectSettings } | Row) => p.settings.workflow === 'reproduce';
 /** What everything that would order a cover in some style answers for a song that is re-produced. */
@@ -37,7 +37,7 @@ async function snapshot(p: Row, c: Tx): Promise<Snapshot & { researched: boolean
     cover: cover ? { status: cover.status, approved: !!cover.approved_at, qc: cover.qc?.verdict ?? null, error: cover.error } : null, making: !!p.making_until && +p.making_until > Date.now(), problem: cover?.status === 'failed' && cover.origin === 'reproduced' ? cover.error : (reproduce ? null : p.maker_note) ?? (cover?.status === 'failed' ? `The last cover could not be used: ${cover.error}` : null), wantsVideo: set.wantsVideo !== false,
     lyrics: !!ly, lyricsReviewed: !!ly?.reviewed, words: { why: heard?.status === 'failed' ? heard.error : null }, heard: ly?.source === 'heard', synced: !!sync, syncCurrent: sync?.lyrics_version === ly?.version, render: !rn ? 'none' : rn.status === 'done' ? 'done' : rn.status === 'failed' ? 'failed' : rn.status === 'superseded' ? 'none' : 'active',
     liveJob: live?.type ?? null, failedJob: failed ? { type: failed.type, error: failed.error } : null, coverRow: cover, researched: !!s.external.researched,
-    reproduce, parts: await isSplit(p.source_asset_id, c),
+    reproduce, parts: await isSplit(p.source_asset_id, c), comparing: !!(await one(`SELECT 1 FROM covers WHERE project_id=$1 AND status='fitting' AND id IS DISTINCT FROM $2 LIMIT 1`, [p.id, p.cover_id], c)),
   };
 }
 
@@ -161,8 +161,8 @@ export async function designFor(projectId: string, userId: string, c?: Tx): Prom
   return { doc: prefs?.design ? fullDesign(prefs.design) : defaultDesign, version: 0 };
 }
 export async function newRender(p: Row, kind: 'full' | 'preview', c?: Tx) {
-  const { doc } = await designFor(p.id, p.user_id, c);
-  return insert('renders', { project_id: p.id, cover_id: p.cover_id, kind, spec: doc }, c);
+  const { doc } = await designFor(p.id, p.user_id, c), cv = await one('SELECT mixed_asset_id FROM covers WHERE id=$1', [p.cover_id], c), set: ProjectSettings = p.settings;
+  return insert('renders', { project_id: p.id, cover_id: p.cover_id, kind, spec: cv?.mixed_asset_id ? { ...doc, sound: set.videoSound ?? 'singer' } : doc }, c);
 }
 /** Starts a video if the song is ready for one. Otherwise it says what is missing. */
 export async function startVideo(p: Row, kind: 'full' | 'preview'): Promise<string> {

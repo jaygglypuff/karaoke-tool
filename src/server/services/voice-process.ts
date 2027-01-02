@@ -13,7 +13,7 @@ import { COMPARE_RATE, sortFiles } from '../../shared/parts.ts';
 import { split, SPLIT_RATE, STRONG, type Stereo } from '../../shared/split.ts';
 import type { Fitting } from '../../shared/quality.ts';
 import { compareTakes, shifted, singerOf } from '../../shared/take.ts';
-import { differences, inTune, WAY_RATE, wayOf } from '../../shared/way.ts';
+import { differences, inTune, placeIn, WAY_RATE, wayOf } from '../../shared/way.ts';
 import { decode, encode, probe } from './media.ts';
 
 /** A file, and how many seconds it lies behind the song. */
@@ -95,7 +95,7 @@ async function remake(j: Listening & Remaking, tell: (p: number) => void) {
   await encode(mixed, rate, 1, [[...LOSSLESS, file('mixed.flac')], [...MP3, file('sung.mp3')]]); await encode({ left: moved[0], right: moved[1] }, rate, 1, [['-ac', '1', '-ar', String(LISTEN_RATE), '-c:a', 'flac', file('voice.flac')]]); tell(0.95);
   const p = await probe(j.made), mp3 = /^mp3$/.test(p.format) ? undefined : file('music.mp3'); if (mp3) await encode(x, rate, gain(x), [[...MP3, mp3]]);
   const own = inTune(old, await mono(j.voice, WAY_RATE)), now = inTune(made, await mono(file('voice.flac'), WAY_RATE)), { left, added } = differences(way, whole.length / WAY_RATE, made.length / WAY_RATE), gone = left.reduce((s, [a, b]) => s + b - a, 0);
-  const fit: Fitting = { found: 1 - gone / (whole.length / WAY_RATE), pace: way.pace, up: way.up, left, added, unsung, harmony: own === null || now === null || own < ON_NOTES ? null : now / own, score: way.score };
+  const fit: Fitting = { found: 1 - gone / (whole.length / WAY_RATE), pace: way.pace, up: way.up, left, added, unsung, harmony: own === null || now === null || own < ON_NOTES ? null : now / own, score: way.score, same: way.passages.map((p) => [p.from, p.to, placeIn(p, p.from), placeIn(p, p.to)].map((t) => Math.round(t * 100) / 100) as [number, number, number, number]) };
   return { mixed: file('mixed.flac'), sung: file('sung.mp3'), voice: file('voice.flac'), mp3, words: heard.share < NOBODY ? 0 : heard.seconds, fit, duration: p.duration };
 }
 /** The words of a singer, line by line. Null if none can be made out. */
