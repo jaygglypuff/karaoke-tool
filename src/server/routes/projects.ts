@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { createWriteStream } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { z } from 'zod';
@@ -8,7 +8,7 @@ import yazl from 'yazl';
 import { insert, one, q, TextArray, tx, update, type Row } from '../db.ts';
 import { audit, emit, safeName, UserError } from '../util.ts';
 import { getAsset, openRead, saveAsset, toLocal, tooLarge, withTemp } from '../services/storage.ts';
-import { probe } from '../services/media.ts';
+import { probe, toMp3 } from '../services/media.ts';
 import { attachSource, projectFiles } from '../jobs/handlers.ts';
 import { takeFiles, type Upload } from '../services/intake.ts';
 import { changeWay, partsOf, splitAgain, takeRemade } from '../services/reproduce.ts';
@@ -187,7 +187,13 @@ export function projectRoutes(app: FastifyInstance) {
     }
     await audit(r.user.id, 'cover.imported', p.id, out); return out;
   });
-  /** What ACE Music's Cover made from the song's own music, for a song that is re-produced. */
+  /** The whole song as an MP3, which is what ACE Music gets when a song is re-produced. */
+  app.get('/api/projects/:id/song.mp3', async (r, rep) => {
+    const p = await mine(r), a = p.source_asset_id && (await one('SELECT * FROM assets WHERE id=$1', [p.source_asset_id])); if (!a) throw new UserError('Add a recording first.', 404); const s = (await one('SELECT title, artist FROM songs WHERE id=$1', [p.song_id])) as any;
+    rep.header('content-disposition', disposition(`${safeName(songName(s))}.mp3`)).type('audio/mpeg'); if (a.mime === 'audio/mpeg') return rep.header('content-length', Number(a.bytes)).send(await openRead(a.storage_key));
+    return rep.send(await withTemp(async (dir) => readFile(await toMp3(await toLocal(a, dir), join(dir, 'song.mp3')))));
+  });
+  /** What ACE Music made from the song, for a song that is re-produced. */
   app.post('/api/projects/:id/instrumentals', async (r) => { const p = await mine(r), out = await form(r, 4, (given) => takeRemade(p, given)); await audit(r.user.id, 'instrumental.added', p.id, out); return out; });
   app.post('/api/projects/:id/parts', async (r) => { await splitAgain(await mine(r)); return { ok: true }; });
   /** Claude takes a song before it makes the cover, so that two chats never pay for the same one. */

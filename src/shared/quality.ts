@@ -58,4 +58,6 @@ export function closer(a: Qc, b: Qc | null | undefined): boolean {
   if (!b) return true; if (!a.fit || !b.fit) return better(a.verdict, b.verdict); if ((a.verdict === 'fail') !== (b.verdict === 'fail')) return b.verdict === 'fail';
   const near = ({ score, pace, up, added, unsung }: Fitting) => score - 10 * Math.abs(pace - 1) - (up ? 1 : 0) - added.reduce((s, [x, y]) => s + y - x, 0) / 60 - unsung / 20; return near(a.fit) > near(b.fit);
 }
+/** The version that comes closest to the recording, of those that have been compared with it. */
+export const closest = <T extends { qc: Qc | null }>(versions: T[]) => versions.reduce<T | undefined>((best, v) => (v.qc && (!best || closer(v.qc, best.qc)) ? v : best), undefined);
 export const worst = (checks: QcCheck[]): Qc['verdict'] => (checks.some((c) => c.status === 'fail') ? 'fail' : checks.some((c) => c.status === 'warn') ? 'warn' : 'pass');

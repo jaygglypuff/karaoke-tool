@@ -2,7 +2,7 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { insert, one, q, tx, update, type Row } from '../db.ts';
 import { FatalError, notify, safeName, usage } from '../util.ts';
-import { discard, dropAssets, enqueueSplit, inTx } from './queue.ts';
+import { discard, dropAssets, enqueueFit, enqueueSplit, inTx } from './queue.ts';
 import { extOf, fetchTo, hashFile, removeObject, saveAsset, toLocal, withTemp } from '../services/storage.ts';
 import { decode, ffmpeg, identifyAudio, loudness, probe, qualityCheck, soundOf } from '../services/media.ts';
 import { analyze } from '../../shared/dsp.ts';
@@ -173,14 +173,17 @@ export const handlers: Record<string, Handler> = {
     });
   },
 
-  /** Splits the user's own recording into its music, which goes to ACE Music, and its singer, who goes on top of what comes back. */
+  /** Splits the user's own recording into its music and its singer, who goes on top of what ACE Music makes of it. Files that came meanwhile have waited for this. */
   async separate(c) {
     const p = await load(c), src = await assetOf(p.source_asset_id); if (!src || (await partsOf(src.id))) return; // done before its worker stopped
-    const text = 'Splitting your recording into music and singer'; await c.say(0, text);
+    const text = 'Taking the singer out of your recording'; await c.say(0, text);
     await withTemp(async (dir) => {
       const r = await separate(await toLocal(src, dir), dir, { signal: c.signal, onProgress: bySteps(c, text) }), song = (await songOf(p)) as any; if (!r) throw new FatalError('No singer is heard in this recording, so there is nobody to put on top of new music. Add the recording with its singer, or make this song with a new arrangement.');
       const save = async (kind: string, file: string, name: string) => { const a = await saveAsset({ userId: p.user_id, projectId: p.id, kind, file, filename: `${name}.flac`, mime: 'audio/flac', duration: r.duration }); await sketch(a, file); return a.id as string; }, music = await save('original_music', r.music, originalMusicName(song)), voice = await save('original_voice', r.voice, originalVoiceName(song));
-      const kept = await inTx(async (t) => { await lock(p.id, t); return one(`INSERT INTO parts (source_asset_id,project_id,music_asset_id,voice_asset_id) SELECT source_asset_id,id,$2,$3 FROM projects WHERE id=$1 AND source_asset_id=$4 ON CONFLICT (source_asset_id) DO UPDATE SET music_asset_id=$2, voice_asset_id=$3 RETURNING 1`, [p.id, music, voice, src.id], t); });
+      const kept = await inTx(async (t) => {
+        await lock(p.id, t); const now = await one(`INSERT INTO parts (source_asset_id,project_id,music_asset_id,voice_asset_id) SELECT source_asset_id,id,$2,$3 FROM projects WHERE id=$1 AND source_asset_id=$4 ON CONFLICT (source_asset_id) DO UPDATE SET music_asset_id=$2, voice_asset_id=$3 RETURNING (SELECT cover_id FROM projects WHERE id=$1)`, [p.id, music, voice, src.id], t); if (!now) return null;
+        for (const v of await q(`SELECT id FROM covers WHERE project_id=$1 AND source_asset_id=$2 AND status='fitting' ORDER BY version_no`, [p.id, src.id], t)) await enqueueFit(p, v.id, v.id !== now.cover_id, t); return now;
+      });
       if (!kept) await dropAssets('id=ANY($1)', [[music, voice]]); // the song has another recording by now
     });
   },

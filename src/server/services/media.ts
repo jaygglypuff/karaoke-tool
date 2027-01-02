@@ -56,7 +56,11 @@ export async function identifyAudio(file: string, otherwise = NOT_AUDIO): Promis
 export async function soundOf(file: string): Promise<string> {
   const p = await probe(file); if (!p.hasVideo && p.tracks < 2 && !/matroska|webm/.test(p.format)) return file;
   if (!/mov|mp4|matroska|webm/.test(p.format)) throw new UserError(NOT_A_RECORDING); if (!p.codec) throw new UserError(p.tracks ? NOT_A_RECORDING : NO_SOUND); const bad = p.duration ? lengthProblem(p.duration) : null; if (bad) throw new UserError(bad); // before the work, not after it
-  const out = `${file}.mp3`; await ff([...SAFE, '-i', file, '-map', `0:${p.track}`, '-vn', '-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1', '-ac', '2', '-c:a', 'libmp3lame', '-b:a', '320k', '-loglevel', 'error', out]); return out;
+  return toMp3(file, `${file}.mp3`, p.track);
+}
+/** The sound of a file as an MP3 of the best quality there is, 320 kbit/s. */
+export async function toMp3(file: string, out: string, track?: number): Promise<string> {
+  await ff([...SAFE, '-i', file, '-map', `0:${track ?? (await probe(file)).track}`, '-vn', '-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1', '-ac', '2', '-c:a', 'libmp3lame', '-b:a', '320k', '-loglevel', 'error', out]); return out;
 }
 
 /** Interleaved stereo float PCM. */

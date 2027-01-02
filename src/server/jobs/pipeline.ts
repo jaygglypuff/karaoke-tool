@@ -12,7 +12,10 @@ export interface ProjectSettings { workflow?: 'arrange' | 'reproduce'; preferenc
 
 export const isReproduced = (p: { settings: ProjectSettings } | Row) => p.settings.workflow === 'reproduce';
 /** What everything that would order a cover in some style answers for a song that is re-produced. */
-export const REPRODUCED = "This song is re-produced from its own instrumental. That is done on ACE Music's website, without a style.", notArranged = () => new UserError(REPRODUCED, 409, 'reproduced');
+export const REPRODUCED = "This song is re-produced from its own recording. That is done on ACE Music's website: the steps are on the song's Cover tab.", notArranged = () => new UserError(REPRODUCED, 409, 'reproduced');
+
+/** Whether a recording has been split into its music and its singer. */
+export const isSplit = async (sourceId: string | null, c?: Tx) => !!(await one('SELECT 1 FROM parts WHERE source_asset_id=$1 AND music_asset_id IS NOT NULL AND voice_asset_id IS NOT NULL', [sourceId], c));
 
 async function snapshot(p: Row, c: Tx): Promise<Snapshot & { researched: boolean; coverRow?: Row }> {
   const s = (await one('SELECT * FROM songs WHERE id=$1', [p.song_id], c))!;
@@ -23,7 +26,7 @@ async function snapshot(p: Row, c: Tx): Promise<Snapshot & { researched: boolean
   const sync = cover ? await one('SELECT lyrics_version FROM syncs WHERE cover_id=$1', [cover.id], c) : undefined;
   const rn = cover ? await one(`SELECT status FROM renders WHERE cover_id=$1 AND kind='full' ORDER BY created_at DESC LIMIT 1`, [cover.id], c) : undefined;
   const jobs = (await q(`SELECT type,status,error,payload->>'coverId' AS cover FROM jobs WHERE project_id=$1 AND type=ANY($2) AND status IN ('queued','running','failed') ORDER BY created_at DESC LIMIT 20`, [p.id, PIPELINE], c)).filter((j) => !j.cover || !p.cover_id || j.cover === p.cover_id) // work on another version does not hold the song up
-    .filter((j) => (j.type === 'separate' ? reproduce && (!cover || cover.status === 'failed') : j.type !== 'arrange' || !reproduce)); // nor does work for the other way of making it
+    .filter((j) => (j.type === 'separate' ? j.status === 'failed' && (cover ? cover.status === 'fitting' || (reproduce && cover.status === 'failed') : reproduce) : j.type !== 'arrange' || !reproduce)); // nor does work for the other way of making it, or taking the singer out while somebody is at ACE Music
   const live = jobs.find((j) => j.status !== 'failed'), failed = jobs.find((j) => j.status === 'failed');
   return {
     paused: p.paused, cancelled: p.cancelled, auto: p.auto, api: !!(await aceAccount(p.user_id, c)), song: { confirmed: !!s.confirmed_at, candidates: s.candidates.length, searched: !!s.external.searched },
@@ -31,7 +34,7 @@ async function snapshot(p: Row, c: Tx): Promise<Snapshot & { researched: boolean
     cover: cover ? { status: cover.status, approved: !!cover.approved_at, qc: cover.qc?.verdict ?? null, error: cover.error } : null, making: !!p.making_until && +p.making_until > Date.now(), problem: cover?.status === 'failed' && cover.origin === 'reproduced' ? cover.error : (reproduce ? null : p.maker_note) ?? (cover?.status === 'failed' ? `The last cover could not be used: ${cover.error}` : null), wantsVideo: set.wantsVideo !== false,
     lyrics: !!ly, lyricsReviewed: !!ly?.reviewed, synced: !!sync, syncCurrent: sync?.lyrics_version === ly?.version, render: !rn ? 'none' : rn.status === 'done' ? 'done' : rn.status === 'failed' ? 'failed' : rn.status === 'superseded' ? 'none' : 'active',
     liveJob: live?.type ?? null, failedJob: failed ? { type: failed.type, error: failed.error } : null, coverRow: cover, researched: !!s.external.researched,
-    reproduce, parts: reproduce && !!(await one('SELECT 1 FROM parts WHERE source_asset_id=$1 AND music_asset_id IS NOT NULL AND voice_asset_id IS NOT NULL', [p.source_asset_id], c)),
+    reproduce, parts: await isSplit(p.source_asset_id, c),
   };
 }
 
@@ -62,7 +65,7 @@ export async function advance(projectId: string, opts: { clear?: boolean } = {})
     }
   });
 }
-const SAY: Partial<Record<Status, string>> = { awaiting_confirmation: 'Choose the right recording', awaiting_source: 'Recording needed', awaiting_arrangement: 'Arrangement ready to review', awaiting_cover: 'Ready for Claude', awaiting_instrumental: 'Instrumental ready for ACE Music', awaiting_review: 'Instrumental ready: please listen', awaiting_lyrics: 'Lyrics needed', ready_to_render: 'Lyrics synchronized: ready to render', completed: 'Finished', failed: 'Something went wrong' };
+const SAY: Partial<Record<Status, string>> = { awaiting_confirmation: 'Choose the right recording', awaiting_source: 'Recording needed', awaiting_arrangement: 'Arrangement ready to review', awaiting_cover: 'Ready for Claude', awaiting_instrumental: 'Ready for ACE Music', awaiting_review: 'Instrumental ready: please listen', awaiting_lyrics: 'Lyrics needed', ready_to_render: 'Lyrics synchronized: ready to render', completed: 'Finished', failed: 'Something went wrong' };
 async function onChange(p: Row, st: Status, note: string | undefined, problem: string | null, c: Tx) {
   if (st === 'awaiting_cover' && !problem && (await one('SELECT 1 FROM claude_work WHERE user_id=$1 AND agreed_at IS NOT NULL AND problem IS NULL', [p.user_id], c))) return; // Claude goes on by itself
   const ready = st === 'awaiting_cover' && !problem ? (await one(`SELECT count(*)::int n FROM projects WHERE user_id=$1 AND status='awaiting_cover' AND NOT archived`, [p.user_id], c))!.n : 0;
