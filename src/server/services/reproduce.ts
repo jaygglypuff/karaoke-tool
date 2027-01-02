@@ -13,11 +13,13 @@ export async function partsOf(sourceId: string | null): Promise<{ music: Row; vo
   const x = sourceId && (await one('SELECT * FROM parts WHERE source_asset_id=$1', [sourceId])); if (!x) return null;
   const [music, voice] = await Promise.all([x.music_asset_id, x.voice_asset_id].map((id) => one('SELECT * FROM assets WHERE id=$1', [id]))); return music && voice ? { music, voice } : null;
 }
+/** The singer of a recording, as soon as somebody has taken them out. If that was only done for their words, the music was not kept. */
+export const singerIn = (sourceId: string | null) => one('SELECT a.* FROM parts x JOIN assets a ON a.id=x.voice_asset_id WHERE x.source_asset_id=$1', [sourceId]);
 const OTHER_WAY = 'This song is made with a new arrangement. Change it to "Re-produce the original" first.';
 /** The user has changed the way a song is made. Whatever it has stays: its arrangement, its versions, what was split. */
 export async function changeWay(p: Row, to: 'arrange' | 'reproduce') {
   await q('UPDATE projects SET ask_cover_at=NULL WHERE id=$1', [p.id]); if (to === 'arrange') return q(`UPDATE jobs SET status='dismissed', finished_at=now() WHERE project_id=$1 AND type='separate' AND status IN ('queued','running') AND NOT EXISTS (SELECT 1 FROM covers WHERE project_id=$1 AND status='fitting')`, [p.id]);
-  const now = await one('SELECT status FROM covers WHERE id=$1', [p.cover_id]); if (now && now.status !== 'failed' && p.source_asset_id && !(await partsOf(p.source_asset_id))) await enqueue({ type: 'separate', userId: p.user_id, projectId: p.id }); // beside the version that is in use. Without one the song waits for it, and `advance` starts it
+  const now = await one('SELECT status FROM covers WHERE id=$1', [p.cover_id]); if (now && now.status !== 'failed' && p.source_asset_id && !(await partsOf(p.source_asset_id))) { await q(`UPDATE jobs SET status='dismissed', finished_at=now() WHERE project_id=$1 AND type='separate' AND payload ? 'for' AND status IN ('queued','running')`, [p.id]); await enqueue({ type: 'separate', userId: p.user_id, projectId: p.id }); } // not only for its words. Beside the version that is in use. Without one the song waits for it, and `advance` starts it
 }
 /** Splits the recording again, after that has failed beside a finished version. */
 export async function splitAgain(p: Row) {

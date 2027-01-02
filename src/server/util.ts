@@ -18,6 +18,8 @@ export class Later extends Error {
 
 export const sha256 = (s: string | Buffer) => createHash('sha256').update(s).digest('hex');
 export const token = () => randomBytes(32).toString('base64url');
+/** How long a piece of work will still take, judging by how far it came in the time it has had. That depends on the computer and on the song, so nothing else can tell. Empty as long as it says little. */
+export function timeLeft(ms: number, p: number): string { const min = Math.round((ms * (1 - p)) / p / 60_000); return ms < 20_000 || p < 0.03 || p >= 1 ? '' : min < 1 ? 'less than a minute left' : `about ${min} minute${min === 1 ? '' : 's'} left`; }
 
 // ---- secrets at rest: AES-256-GCM, key derived from APP_SECRET ----
 const boxKey = () => Buffer.from(hkdfSync('sha256', env.appSecret, 'kcs', 'secret-box', 32));

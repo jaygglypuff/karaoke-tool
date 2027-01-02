@@ -73,9 +73,21 @@ So the studio asks for the cover **with** its singer and takes the singer out. E
 - `services/voice-process.ts` is a child process, because the models need up to 3 GB, which are given back when it ends.
   `src/shared/split.ts` cuts the song into overlapping pieces, asks the model for the voice, and subtracts it. The music is exactly as
   long as the song. If hardly any letters are heard in the song, nobody sings, and the file is kept as the instrumental it is.
+- Two models take the singer out. The big one does it wherever that singer or the music is heard later. Where only the **words** are
+  wanted, a smaller one does (`singerAlone`), taught by the big one, in a quarter of the time. Then `parts` has a voice and no music
+  (`hasSinger`, but not `isSplit`), and if the song is re-produced after all, the big one splits it and its voice takes the other's place.
+- Taking a singer out is most of the waiting, so three things keep it short without changing what comes out:
+  - `services/widen.ts`. The models are published for graphics chips, with 16-bit numbers. A processor calculates in 32 and would turn
+    the weights again for every piece of the song: more than a quarter of all steps. Their plan is changed when they are opened, so that
+    this happens once.
+  - `how()` in `voice-process.ts`. On a server that many programs share, a thread is often held up. The others then used to wait busily
+    and lost their own share by that. Now they wait calmly, and the work is cut into smaller portions.
+  - `services/pace.ts`. How many threads are worth it shows only on the server itself, so the first pieces of each song try 4, 8 and 16,
+    if it has so many processors. The log says what was best (`"voice":"separate"`, with the threads and the time for each piece).
+- While such work runs, the page says how long it will still take, judging by how far it came (`timeLeft`).
 - A split from elsewhere (`services/intake.ts`, several files or a ZIP) has to be from the same take. `src/shared/take.ts` compares whole songs,
   finds the offset to a fraction of a millisecond, and refuses another take, even one of the same song at the same tempo.
-- `services/models.ts` names the exact files of the three models. The image brings them along; otherwise they are fetched at first use.
+- `services/models.ts` names the exact files of the four models. The image brings them along; otherwise they are fetched at first use.
   A file with another checksum is never used.
 - Music without its singer is softer by what the voice brought along, often by 3 to 5 dB. `src/shared/level.ts` raises it to the loudness of the
   version with the singer: by 6 dB at most, not at all below half a decibel, and with a look-ahead limiter that keeps peaks under -1 dB
@@ -95,7 +107,7 @@ moves onto it.**
 
 | Job | What it does |
 |---|---|
-| `separate` | Takes the singer out of the recording. Music and singer are kept in full quality (`parts`) and add up to the recording |
+| `separate` | Takes the singer out of the recording. Music and singer are kept in full quality (`parts`) and add up to the recording. With `for`, it takes out the singer alone, on whom given words are timed for that version |
 | `words` | Writes the words down, if the song has none |
 | `fit`, for each file | Compares it with the whole recording, moves the singer, mixes, and writes the quality report. A file that is another song, or in which somebody sings, is refused with the reason |
 
@@ -134,9 +146,10 @@ second, and the best path through the written words gives every word its place. 
 named. Ten seconds or more without singing become a marker (`cue`), called as in the lyrics or by where it stands. When only the music
 was split off elsewhere, `singerOf()` in `take.ts` makes the voice: whatever the song has more than its music, frequency by frequency.
 
-An instrumental that came without a singer has no voice to align to. If its recording has been split and the same passages are found in both,
-the words are timed on the recording's singer, moved along that way (`timeAlong` in `services/voice.ts`). Otherwise the engine
-(`src/shared/sync.ts`) works in two steps:
+An instrumental that came without a singer has no voice to align to. If the same passages are found in it and in its recording, the words are
+timed on the recording's singer, moved along that way (`timeAlong` in `services/voice.ts`). If nobody has taken that singer out yet, that is
+done first, also for words that somebody pasted before there was a version (`takeOut` in `src/shared/next-step.ts`). If nobody sings there
+either, or the version goes its own way, the engine (`src/shared/sync.ts`) works in two steps:
 
 1. Time the lyrics on the **source**: from LRC timestamps if supplied, else from the vocal-melody
    MIDI of ACE `score_transcribe` if the detailed analysis was bought, else from estimated vocal activity.

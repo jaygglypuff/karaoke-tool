@@ -17,10 +17,19 @@ const model = (...graph: Buffer[]) => Buffer.concat([int(1, 8), part(7, part(2, 
 
 export const LETTERS = "abcdefghijklmnopqrstuvwxyz'";
 const BINS = 1025, FRAMES = 1100, HZ = 44100 / 2048, SPECIAL = ['<pad>', '<s>', '</s>', '<unk>', '|'];
-const splitter = () => { // answers, for every frequency of both channels, with what to keep of it
-  const keep = new Float32Array(2 * BINS * 2); for (let k = 0; k < BINS; k++) if (k * HZ > 900 && k * HZ < 4000) for (let c = 0; c < 2; c++) keep[(2 * k + c) * 2] = 1;
+/** What the quick splitter leaves of the singer, so that a test can tell who took them out. */
+export const QUICK = 0.8;
+const splitter = (all = 1) => { // answers, for every frequency of both channels, with what to keep of it
+  const keep = new Float32Array(2 * BINS * 2); for (let k = 0; k < BINS; k++) if (k * HZ > 900 && k * HZ < 4000) for (let c = 0; c < 2; c++) keep[(2 * k + c) * 2] = all;
   return model(port(11, 'stft_repr', [1, 2 * BINS, FRAMES, 2]), port(12, 'masks', [1, 2 * BINS, FRAMES, 2]), floats('z', [1], new Float32Array(1)), floats('k', [1, 2 * BINS, 1, 2], keep), node('Mul', ['stft_repr', 'z'], 'a'), node('Add', ['a', 'k'], 'masks'));
 };
+/** A model as they are made for graphics chips: it calculates y = x * w + b in 16 bits, and one of its weights lies in a file of its own. Between the two steps something is done to the numbers that needs no calculating, so they stay in 16 bits there. */
+export function halfAsPrecise(dir: string) {
+  const HALF = 10, bits = (...n: number[]) => Buffer.from(Uint16Array.from(n).buffer), weight = (name: string, ...rest: Buffer[]) => part(5, int(1, 3), int(2, HALF), part(8, name), ...rest), entry = (k: string, v: string) => part(13, part(1, k), part(2, v)), file = join(dir, 'half.onnx');
+  writeFileSync(`${file}.data`, bits(0, 0x3c00, 0x3800, 0x4000)); // after two bytes that are not meant: 1, 0.5 and 2
+  writeFileSync(file, model(port(11, 'x', [3]), port(12, 'y', [1, 3]), weight('w', entry('location', 'half.onnx.data'), entry('offset', '2'), entry('length', '6'), int(14, 1)), weight('b', part(9, bits(0x3400, 0, 0x4200))), shape('wide', [1, 3]), floats('one', [1], Float32Array.of(1)), // 0.25, 0 and 3
+    node('Cast', ['x'], 'c', whole('to', HALF)), node('Mul', ['c', 'w'], 'd'), node('Reshape', ['d', 'wide'], 'e'), node('Add', ['e', 'b'], 'f'), node('Cast', ['f'], 'g', whole('to', FLOAT)), node('Mul', ['g', 'one'], 'y'))); return file;
+}
 /** How high the letter with this number is sung, in Hz. */
 export const tone = (i: number) => 1000 + 100 * i;
 /** `order`: in which column each letter's answer stands. */
@@ -49,7 +58,7 @@ const hand = () => model(
   node('Concat', ['one', 'one', 'n_in', 'one'], 'j', whole('axis', 0)), node('ConstantOfShape', ['j'], 'k'), node('Concat', ['past_key_values.0.decoder.key', 'k'], 'present.0.decoder.key', whole('axis', 2)), node('Where', ['use_cache_branch', 'zero', 'all'], 'l'), node('Concat', ['one', 'one', 'l', 'one'], 'm', whole('axis', 0)), node('ConstantOfShape', ['m'], 'present.0.encoder.key'));
 /** Puts the models and the alphabets into a folder, under the names the studio looks for. */
 export function tinyModels(dir: string) {
-  mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'duality_core_t1100.onnx'), splitter()); writeFileSync(join(dir, 'duality_core_t1100.onnx.data'), ''); writeFileSync(join(dir, 'listen.onnx'), listener()); writeFileSync(join(dir, 'write-hear.onnx'), ear()); writeFileSync(join(dir, 'write-next.onnx'), hand());
+  mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'duality_core_t1100.onnx'), splitter()); writeFileSync(join(dir, 'duality_core_t1100.onnx.data'), ''); writeFileSync(join(dir, 'duality_student_core_t1100.onnx'), splitter(QUICK)); writeFileSync(join(dir, 'duality_student_core_t1100.onnx.data'), ''); writeFileSync(join(dir, 'listen.onnx'), listener()); writeFileSync(join(dir, 'write-hear.onnx'), ear()); writeFileSync(join(dir, 'write-next.onnx'), hand());
   writeFileSync(join(dir, 'write-pieces.json'), JSON.stringify(Object.fromEntries([...LETTERS, 'Ġ'].map((c, i) => [c, i])))); writeFileSync(join(dir, 'write-settings.json'), JSON.stringify({ eos_token_id: END, decoder_start_token_id: START, no_timestamps_token_id: NO_MARKS, lang_to_id: { '<|en|>': EN }, task_to_id: { translate: TRANSLATE, transcribe: TRANSCRIBE }, suppress_tokens: [START, TRANSLATE, TRANSCRIBE, BEFORE, SILENT], begin_suppress_tokens: [END] }));
   writeFileSync(join(dir, 'letters.json'), JSON.stringify(Object.fromEntries([...SPECIAL, ...LETTERS].map((c, i) => [c, i])))); return dir;
 }

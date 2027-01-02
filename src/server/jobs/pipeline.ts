@@ -18,11 +18,14 @@ export const REPRODUCED = "This song is re-produced from its own recording. That
 /** Whether a recording has been split into its music and its singer. */
 export const isSplit = async (sourceId: string | null, c?: Tx) => !!(await one('SELECT 1 FROM parts WHERE source_asset_id=$1 AND music_asset_id IS NOT NULL AND voice_asset_id IS NOT NULL', [sourceId], c));
 
+/** Whether the singer of a recording has been taken out. If that was only done for their words, the recording is not split. */
+export const hasSinger = async (sourceId: string | null, c: Tx) => !!(await one('SELECT 1 FROM parts WHERE source_asset_id=$1 AND voice_asset_id IS NOT NULL', [sourceId], c));
+
 /** Whom the studio listens to when it writes the words down: the singer that the version in use brought along, or the one of the recording. */
 const singerOf = (p: Row, cover?: Row): string | null => (cover?.origin !== 'reproduced' && cover?.voice_asset_id) || p.source_asset_id;
 
 /** Whether the words of a version in which nobody sings have to wait for the singer of the recording. They do not if nobody sings there either, if the version goes its own way, or if it could not be done: then an estimate has to do. */
-const takeOut = async (p: Row, cover: Row | undefined, c: Tx) => cover?.status === 'ready' && !cover.voice_asset_id && !cover.sung_asset_id && cover.source_asset_id === p.source_asset_id && !(await isSplit(p.source_asset_id, c))
+const takeOut = async (p: Row, cover: Row | undefined, c: Tx) => cover?.status === 'ready' && !cover.voice_asset_id && !cover.sung_asset_id && cover.source_asset_id === p.source_asset_id && !(await hasSinger(p.source_asset_id, c))
   && !(await one(`SELECT 1 FROM assets WHERE id::text=$2 AND meta->>'sung'='false' UNION ALL SELECT 1 FROM jobs WHERE project_id=$1 AND (type='separate' AND (status='failed' OR status='done' AND payload->>'for'=$3) OR type='words' AND status='failed' AND payload->>'of'=$2) LIMIT 1`, [p.id, p.source_asset_id, cover.id], c));
 
 async function snapshot(p: Row, c: Tx): Promise<Snapshot & { researched: boolean; coverRow?: Row }> {

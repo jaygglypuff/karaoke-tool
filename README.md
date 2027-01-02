@@ -142,7 +142,7 @@ An artifact is private until its owner shares it, and everyone who opens it has 
 
 ## Install with Docker
 
-You need Docker with Compose. Plan for at least 4 CPU cores and 6 GB of memory. Rendering and taking out the singer use every core you give them. The image is about 2.8 GB, and 1.6 GB of that are the three models.
+You need Docker with Compose. Plan for at least 4 CPU cores and 6 GB of memory. Rendering and taking out the singer use every core you give them. The image is about 3 GB, and 1.8 GB of that are the four models.
 
 ```sh
 cp .env.example .env
@@ -228,4 +228,4 @@ The tests start the real API and worker on throwaway databases. They replace the
 
 The app records how you hold the rights to each recording, and asks again before publishing. A new arrangement does not clear the composition: publishing a cover usually needs a licence, and a lyric video usually needs a synchronization licence as well. If the original singer is heard, as in a song that is re-produced, you also need the rights to that recording. The app does not download from streaming services or copy lyrics from websites. The words are those that ACE Music or the studio hears in your own recording, or those you give it.
 
-The models that come with the server are free to use. Two are under the Apache 2.0 licence: [Mel-Band RoFormer "Duality"](https://huggingface.co/musetric/aname-mel-band-roformer-duality-onnx) takes the singer out, and [omniASR CTC 300M](https://huggingface.co/SajayR/omniasr-ctc-300m-forced-aligner) times the words. [Whisper large-v3-turbo](https://huggingface.co/onnx-community/whisper-large-v3-turbo), under the MIT licence, writes the words down. The file you add to the version inside Claude is [wav2vec2-base-960h](https://huggingface.co/Xenova/wav2vec2-base-960h), under the same licence.
+The models that come with the server are free to use. Three are under the Apache 2.0 licence: [Mel-Band RoFormer "Duality"](https://huggingface.co/musetric/aname-mel-band-roformer-duality-onnx) takes the singer out, [its smaller student](https://huggingface.co/musetric/mel-band-roformer-duality-student-onnx) does the same where only the words are wanted, and [omniASR CTC 300M](https://huggingface.co/SajayR/omniasr-ctc-300m-forced-aligner) times the words. [Whisper large-v3-turbo](https://huggingface.co/onnx-community/whisper-large-v3-turbo), under the MIT licence, writes the words down. The file you add to the version inside Claude is [wav2vec2-base-960h](https://huggingface.co/Xenova/wav2vec2-base-960h), under the same licence.

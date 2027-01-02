@@ -11,7 +11,7 @@ import { getAsset, openRead, saveAsset, toLocal, tooLarge, withTemp } from '../s
 import { probe, toMp3 } from '../services/media.ts';
 import { attachSource, projectFiles } from '../jobs/handlers.ts';
 import { takeFiles, type Upload } from '../services/intake.ts';
-import { changeWay, partsOf, splitAgain, takeRemade } from '../services/reproduce.ts';
+import { changeWay, partsOf, singerIn, splitAgain, takeRemade } from '../services/reproduce.ts';
 import { editSong } from '../services/song.ts';
 import { wordsAt } from '../services/words.ts';
 import { advance, approveCover, designFor, fillWords, importCovers, isReproduced, newCover, notArranged, releaseCover, restartCover, retry, startCover, startVideo, timeAgain, tryVideo, wordsGiven, writeWords } from '../jobs/pipeline.ts';
@@ -83,11 +83,11 @@ export function projectRoutes(app: FastifyInstance) {
     const p = await createProject(r.user.id, { ...b, settings: { ...b.settings, ...(b.sourceUrl ? { sourceUrl: b.sourceUrl } : {}) } }); return { id: p.id };
   });
   app.get('/api/projects/:id', async (r) => {
-    const p = await mine(r), cov = await q('SELECT * FROM covers WHERE project_id=$1 ORDER BY version_no DESC', [p.id]), own = await partsOf(p.source_asset_id), ids = [p.source_asset_id, own?.music.id, own?.voice.id, ...cov.flatMap((c) => [c.mp3_asset_id, c.sung_asset_id])].filter(Boolean), file = ({ id, filename, mime, bytes, duration_sec }: Row) => ({ id, filename, mime, bytes, duration_sec });
+    const p = await mine(r), cov = await q('SELECT * FROM covers WHERE project_id=$1 ORDER BY version_no DESC', [p.id]), own = await partsOf(p.source_asset_id), singer = await singerIn(p.source_asset_id), ids = [p.source_asset_id, own?.music.id, singer?.id, ...cov.flatMap((c) => [c.mp3_asset_id, c.sung_asset_id])].filter(Boolean), file = ({ id, filename, mime, bytes, duration_sec }: Row) => ({ id, filename, mime, bytes, duration_sec });
     const an = await q(`SELECT asset_id, report, features->'peaks' AS peaks, detailed IS NOT NULL AS detailed FROM analyses WHERE asset_id=ANY($1)`, [ids]), d = await designFor(p.id, r.user.id);
     return {
       ...p, song: await one('SELECT * FROM songs WHERE id=$1', [p.song_id]), source: p.source_asset_id && (await one('SELECT id,filename,mime,bytes,duration_sec,meta,created_at FROM assets WHERE id=$1', [p.source_asset_id])),
-      parts: own && { music: file(own.music), voice: file(own.voice) }, analyses: Object.fromEntries(an.map((a) => [a.asset_id, a])), prompts: await q('SELECT * FROM prompts WHERE project_id=$1 ORDER BY created_at DESC', [p.id]), covers: cov, lyrics: (await one('SELECT * FROM lyrics WHERE project_id=$1', [p.id])) ?? null,
+      parts: own && { music: file(own.music), voice: file(own.voice) }, singer: singer ? file(singer) : null, analyses: Object.fromEntries(an.map((a) => [a.asset_id, a])), prompts: await q('SELECT * FROM prompts WHERE project_id=$1 ORDER BY created_at DESC', [p.id]), covers: cov, lyrics: (await one('SELECT * FROM lyrics WHERE project_id=$1', [p.id])) ?? null,
       sync: (p.cover_id && (await one('SELECT * FROM syncs WHERE cover_id=$1', [p.cover_id]))) || null, design: d, renders: await q(`SELECT r.*, a.bytes, a.filename FROM renders r LEFT JOIN assets a ON a.id=r.video_asset_id WHERE r.project_id=$1 ORDER BY r.created_at DESC LIMIT 20`, [p.id]),
       jobs: await q(`SELECT id,type,status,progress,message,error,attempts,max_attempts,created_at,payload->>'coverId' AS cover_id FROM jobs WHERE project_id=$1 AND status IN ('queued','running','failed') AND type<>'research' ORDER BY created_at DESC LIMIT 12`, [p.id]),
       cloud: await q('SELECT f.*, c.label FROM cloud_files f JOIN connections c ON c.id=f.connection_id WHERE f.project_id=$1 ORDER BY f.path', [p.id]), publications: await q('SELECT * FROM publications WHERE project_id=$1 ORDER BY created_at DESC', [p.id]),

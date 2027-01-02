@@ -3,6 +3,7 @@ import { nextStep, type Snapshot } from '../src/shared/next-step.ts';
 import { clearWinner, parseVideoTitle, rank } from '../src/server/services/discovery.ts';
 import { fromLines, fromTable, parseCsv, rightsBasis } from '../src/server/services/bulk.ts';
 import { draftMetadata } from '../src/server/services/publish.ts';
+import { timeLeft } from '../src/server/util.ts';
 import { mergeLines, parseLyrics, splitLine, timingProblems, toLrc, toSrt, spreadWords } from '../src/shared/lyrics.ts';
 import { TEMPLATES, frameSize } from '../src/shared/design.ts';
 import { DesignSchema } from '../src/shared/schema.ts';
@@ -10,6 +11,9 @@ import { paginate } from '../src/shared/karaoke.ts';
 import { closer, closest, goOnWith, grade, moments, type Fitting, type Measured } from '../src/shared/quality.ts';
 import type { Line } from '../src/shared/types.ts';
 
+test('long work tells how long it will still take, as soon as that can be told from how far it came', () => {
+  const s = 1000, min = 60 * s; expect(timeLeft(10 * s, 0.5)).toBe(''); expect(timeLeft(5 * min, 0.01)).toBe(''); expect(timeLeft(2 * min, 0.1)).toBe('about 18 minutes left'); expect(timeLeft(9 * min, 0.9)).toBe('about 1 minute left'); expect(timeLeft(10 * min, 0.99)).toBe('less than a minute left'); expect(timeLeft(10 * min, 1)).toBe('');
+});
 const base: Snapshot = { paused: false, cancelled: false, auto: false, api: true, song: { confirmed: true, candidates: 0, searched: true }, source: true, sourceUrl: false, rights: true, analyzed: true, detailWanted: false, prompt: true, cover: { status: 'ready', approved: true, qc: 'pass' }, making: false, problem: null, wantsVideo: true, lyrics: true, lyricsReviewed: true, synced: true, syncCurrent: true, render: 'none', liveJob: null, failedJob: null };
 const step = (o: Partial<Snapshot>) => nextStep({ ...base, ...o });
 test('the next step, in order', () => {

@@ -1,7 +1,7 @@
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { insert, one, q, tx, update, type Row } from '../db.ts';
-import { FatalError, notify, safeName, usage } from '../util.ts';
+import { FatalError, notify, safeName, timeLeft, usage } from '../util.ts';
 import { discard, dropAssets, enqueueFit, enqueueSplit, inTx } from './queue.ts';
 import { extOf, fetchTo, hashFile, removeObject, saveAsset, toLocal, withTemp } from '../services/storage.ts';
 import { decode, ffmpeg, identifyAudio, loudness, probe, qualityCheck, soundOf } from '../services/media.ts';
@@ -16,14 +16,14 @@ import { arrangeByRule, STYLES } from '../../shared/arrange.ts';
 import { aceAccount, download, ensureUpload, runAce, type Capability } from '../services/ace.ts';
 import { midiNotes, synchronize, type Note } from '../../shared/sync.ts';
 import { cleanRender, loadShow, renderVideo, thumbnail } from '../services/render.ts';
-import { follows, layStems, remake, separate, takeApart, timeAlong, timeOnSinger, writeDown, type Options } from '../services/voice.ts';
-import { forgetParts, partsOf, turnAway } from '../services/reproduce.ts';
+import { follows, layStems, remake, separate, singerAlone, takeApart, timeAlong, timeOnSinger, writeDown, type Options } from '../services/voice.ts';
+import { forgetParts, partsOf, singerIn, turnAway } from '../services/reproduce.ts';
 import { allWordsIn, wordsAt, wordsIn } from '../services/words.ts';
 import { openDrive } from '../services/cloud.ts';
 import { uploadFacebook, uploadYouTube } from '../services/publish.ts';
 import { keepCues, parseLyrics } from '../../shared/lyrics.ts';
 import { fullDesign } from '../../shared/design.ts';
-import { fillWords, isSplit, lock, type ProjectSettings, type Stems } from './pipeline.ts';
+import { fillWords, hasSinger, isReproduced, isSplit, lock, type ProjectSettings, type Stems } from './pipeline.ts';
 
 import type { Report } from '../../shared/types.ts';
 
@@ -34,7 +34,7 @@ const settings = (p: Row) => p.settings as ProjectSettings;
 const songOf = (p: Row) => one('SELECT * FROM songs WHERE id=$1', [p.song_id]) as Promise<Row>;
 const assetOf = async (id?: string | null) => (id ? one('SELECT * FROM assets WHERE id=$1', [id]) : undefined);
 /** Progress that comes in many small steps is only passed on for every full percent. */
-const bySteps = (c: Ctx, text: string) => { let last = -1; return (p: number) => { if (p - last >= 0.01) { last = p; void c.say(p, text).catch(() => {}); } }; };
+const bySteps = (c: Ctx, text: string, begun = Date.now()) => { let last = -1; return (p: number) => { if (p - last >= 0.01) { last = p; void c.say(p, [text, timeLeft(Date.now() - begun, p)].filter(Boolean).join(' · ')).catch(() => {}); } }; };
 
 /** Decode, measure and store everything later stages need from a recording. */
 export async function analyzeAsset(asset: Row): Promise<{ report: Report }> {
@@ -175,10 +175,10 @@ export const handlers: Record<string, Handler> = {
 
   /** Splits the user's own recording into its music and its singer, who goes on top of what ACE Music makes of it. Files that came meanwhile have waited for this. Or it is done `for` a version in which nobody sings: the words that somebody gave are timed on that singer, if the version follows the recording. */
   async separate(c) {
-    const p = await load(c), src = await assetOf(p.source_asset_id), id = c.job.payload.for, cv = id && (await one('SELECT * FROM covers WHERE id=$1', [id])), made = cv && (await assetOf(cv.lossless_asset_id ?? cv.mp3_asset_id)); if (!src || (id && !made) || (await partsOf(src.id))) return; // done before its worker stopped, or the version is gone
+    const p = await load(c), src = await assetOf(p.source_asset_id), id = c.job.payload.for, cv = id && (await one('SELECT * FROM covers WHERE id=$1', [id])), made = cv && (await assetOf(cv.lossless_asset_id ?? cv.mp3_asset_id)), words = !!made && !isReproduced(p); if (!src || (id && !made) || (await (words ? singerIn : partsOf)(src.id))) return; // done before its worker stopped, or the version is gone
     await withTemp(async (dir) => {
       if (made) { await c.say(0, COMPARING); if (!(await follows(await toLocal(src, dir), await toLocal(made, dir), { signal: c.signal }))) return; } // it takes seconds to find out, and the rest takes minutes
-      await c.say(0, TAKING_OUT); if (!(await splitRecording(p, src, dir, { signal: c.signal, onProgress: bySteps(c, TAKING_OUT) })) && !made) throw new FatalError('No singer is heard in this recording, so there is nobody to put on top of new music. Add the recording with its singer, or make this song with a new arrangement.');
+      await c.say(0, TAKING_OUT); if (!(await splitRecording(p, src, dir, words, { signal: c.signal, onProgress: bySteps(c, TAKING_OUT) })) && !made) throw new FatalError('No singer is heard in this recording, so there is nobody to put on top of new music. Add the recording with its singer, or make this song with a new arrangement.');
     });
   },
   /** Words that nobody has given: as they stand in the file of the recording, or as they are heard from its singer or from the one of a version. */
@@ -187,8 +187,8 @@ export const handlers: Record<string, Handler> = {
       await lock(p.id, t); await q(`INSERT INTO lyrics (project_id,body,source,reviewed) SELECT id,$2,$3,false FROM projects WHERE id=$1 AND (source_asset_id=$4 OR EXISTS (SELECT 1 FROM covers WHERE project_id=$1 AND voice_asset_id=$4)) ON CONFLICT DO NOTHING`, [p.id, body, source, of!.id], t); // not if somebody has given them, or the song got another recording meanwhile
     }); if (!of || (await one('SELECT 1 FROM lyrics WHERE project_id=$1', [p.id]))) return;
     await withTemp(async (dir) => {
-      const text = 'Writing down the words', there = mine ? await allWordsIn(await toLocal(of, dir)) : ''; if (there) return save(there, 'file'); let voice: string | null = null, done = 0; const own = mine ? await partsOf(of.id) : null, by = (what: string, from: number, to: number): Options => { const say = bySteps(c, what); return { signal: c.signal, onProgress: (x) => say(from + (to - from) * x) }; };
-      if (!mine || own) voice = await toLocal(own?.voice ?? of, dir); else { await c.say(0, TAKING_OUT); voice = await splitRecording(p, of, dir, by(TAKING_OUT, 0, (done = 0.85))); if (await one('SELECT 1 FROM lyrics WHERE project_id=$1', [p.id])) return; } if (!voice) throw new FatalError('No singer is heard in your recording, so there are no words to write down.');
+      const text = 'Writing down the words', there = mine ? await allWordsIn(await toLocal(of, dir)) : ''; if (there) return save(there, 'file'); let voice: string | null = null, done = 0; const begun = Date.now(), quick = !isReproduced(p), own = mine ? await singerIn(of.id) : null, by = (what: string, from: number, to: number): Options => { const say = bySteps(c, what, begun); return { signal: c.signal, onProgress: (x) => say(from + (to - from) * x) }; };
+      if (!mine || own) voice = await toLocal(own ?? of, dir); else { await c.say(0, TAKING_OUT); voice = await splitRecording(p, of, dir, quick, by(TAKING_OUT, 0, (done = quick ? 0.6 : 0.8))); if (await one('SELECT 1 FROM lyrics WHERE project_id=$1', [p.id])) return; } if (!voice) throw new FatalError('No singer is heard in your recording, so there are no words to write down.');
       await c.say(done, text); const body = await writeDown(voice, by(text, done, 1)); if (!body) throw new FatalError('Somebody sings, but the words could not be made out.'); await save(body, 'heard');
     });
   },
@@ -214,8 +214,8 @@ export const handlers: Record<string, Handler> = {
   },
 
   async sync(c) {
-    const p = await load(c), cv = (await one('SELECT * FROM covers WHERE id=$1', [p.cover_id]))!, ly = (await one('SELECT * FROM lyrics WHERE project_id=$1', [p.id]))!, alone = await assetOf(cv.voice_asset_id), voice = alone ?? (await assetOf(cv.sung_asset_id)), band = alone ? null : await assetOf(cv.lossless_asset_id ?? cv.mp3_asset_id), own = voice ? null : await partsOf(cv.source_asset_id), song = own && (await assetOf(cv.source_asset_id)), text = voice ? 'Timing the words on the singer' : 'Matching the lyrics to this version', o = { signal: c.signal, onProgress: bySteps(c, text) };
-    await c.say(0, text); const r = (voice ? await withTemp(async (dir) => timeOnSinger(await toLocal(voice, dir), ly.body, cv.duration_sec, { music: band ? await toLocal(band, dir) : undefined, ...o })) : song && band ? await withTemp(async (dir) => timeAlong(await toLocal(own.voice, dir), { song: await toLocal(song, dir), made: await toLocal(band, dir) }, ly.body, cv.duration_sec, o)) : null) ?? { ...(await byHarmony(p, cv, ly)), unsung: [] };
+    const p = await load(c), cv = (await one('SELECT * FROM covers WHERE id=$1', [p.cover_id]))!, ly = (await one('SELECT * FROM lyrics WHERE project_id=$1', [p.id]))!, alone = await assetOf(cv.voice_asset_id), voice = alone ?? (await assetOf(cv.sung_asset_id)), band = alone ? null : await assetOf(cv.lossless_asset_id ?? cv.mp3_asset_id), own = voice ? null : await singerIn(cv.source_asset_id), song = own && (await assetOf(cv.source_asset_id)), text = voice ? 'Timing the words on the singer' : 'Matching the lyrics to this version', o = { signal: c.signal, onProgress: bySteps(c, text) };
+    await c.say(0, text); const r = (voice ? await withTemp(async (dir) => timeOnSinger(await toLocal(voice, dir), ly.body, cv.duration_sec, { music: band ? await toLocal(band, dir) : undefined, ...o })) : song && band ? await withTemp(async (dir) => timeAlong(await toLocal(own, dir), { song: await toLocal(song, dir), made: await toLocal(band, dir) }, ly.body, cv.duration_sec, o)) : null) ?? { ...(await byHarmony(p, cv, ly)), unsung: [] };
     if (!r.lines.some((l) => !l.cue)) throw new FatalError('The lyrics have no sung lines.'); const before = await one('SELECT lines FROM syncs WHERE cover_id=$1', [cv.id]);
     await q(`INSERT INTO syncs (cover_id,project_id,lyrics_version,lines,method,confidence,unsung) VALUES ($1,$2,$3,$4,$5,$6,$7)
       ON CONFLICT (cover_id) DO UPDATE SET lyrics_version=$3, lines=$4, method=$5, confidence=$6, unsung=$7, version=syncs.version+1, updated_at=now()`, [cv.id, p.id, ly.version, JSON.stringify(keepCues(before?.lines ?? [], r.lines)), r.method, r.confidence, JSON.stringify(r.unsung)]);
@@ -297,15 +297,16 @@ async function render(c: Ctx, preview: boolean) {
 }
 
 const TAKING_OUT = 'Taking the singer out of your recording', COMPARING = 'Comparing the new music with your recording';
-/** Splits a recording into its music and its singer, and keeps both beside it. Versions that wait for that go on. Returns the file with the singer, or null if nobody sings. */
-async function splitRecording(p: Row, src: Row, dir: string, o: Options): Promise<string | null> {
-  const r = await separate(await toLocal(src, dir), dir, o), song = (await songOf(p)) as any; if (!r) { await q(`UPDATE assets SET meta=meta||'{"sung":false}' WHERE id=$1`, [src.id]); return null; } // nobody has to look for them again
-  const save = async (kind: string, file: string, name: string) => { const a = await saveAsset({ userId: p.user_id, projectId: p.id, kind, file, filename: `${name}.flac`, mime: 'audio/flac', duration: r.duration }); await sketch(a, file); return a.id as string; }, music = await save('original_music', r.music, originalMusicName(song)), voice = await save('original_voice', r.voice, originalVoiceName(song));
+/** Splits a recording into its music and its singer, and keeps both beside it. Versions that wait for that go on. If only the `words` are wanted, a quicker model takes out the singer alone; a clean one takes their place when the song is split after all. Returns the file with the singer, or null if nobody sings. */
+async function splitRecording(p: Row, src: Row, dir: string, words: boolean, o: Options): Promise<string | null> {
+  const file = await toLocal(src, dir), r: { voice: string; music?: string; duration: number } | null = await (words ? singerAlone : separate)(file, dir, o), song = (await songOf(p)) as any; if (!r) { await q(`UPDATE assets SET meta=meta||'{"sung":false}' WHERE id=$1`, [src.id]); return null; } // nobody has to look for them again
+  const save = async (kind: string, file: string, name: string) => { const a = await saveAsset({ userId: p.user_id, projectId: p.id, kind, file, filename: `${name}.flac`, mime: 'audio/flac', duration: r.duration }); await sketch(a, file); return a.id as string; }, music = r.music ? await save('original_music', r.music, originalMusicName(song)) : null, voice = await save('original_voice', r.voice, originalVoiceName(song));
   const kept = await inTx(async (t) => {
-    await lock(p.id, t); if (await isSplit(src.id, t)) return null; const now = await one(`INSERT INTO parts (source_asset_id,project_id,music_asset_id,voice_asset_id) SELECT source_asset_id,id,$2,$3 FROM projects WHERE id=$1 AND source_asset_id=$4 ON CONFLICT (source_asset_id) DO UPDATE SET music_asset_id=$2, voice_asset_id=$3 RETURNING (SELECT cover_id FROM projects WHERE id=$1)`, [p.id, music, voice, src.id], t); if (!now) return null;
-    for (const v of await q(`SELECT id FROM covers WHERE project_id=$1 AND source_asset_id=$2 AND status='fitting' ORDER BY version_no`, [p.id, src.id], t)) await enqueueFit(p, v.id, v.id !== now.cover_id, t); return now;
+    await lock(p.id, t); if (await (words ? hasSinger : isSplit)(src.id, t)) return null; const was = await one('SELECT voice_asset_id FROM parts WHERE source_asset_id=$1', [src.id], t), now = await one(`INSERT INTO parts (source_asset_id,project_id,music_asset_id,voice_asset_id) SELECT source_asset_id,id,$2,$3 FROM projects WHERE id=$1 AND source_asset_id=$4 ON CONFLICT (source_asset_id) DO UPDATE SET music_asset_id=$2, voice_asset_id=$3 RETURNING (SELECT cover_id FROM projects WHERE id=$1)`, [p.id, music, voice, src.id], t); if (!now) return null;
+    if (was) await discard(await q('DELETE FROM assets WHERE id=$1 RETURNING storage_key, user_id', [was.voice_asset_id], t), t);
+    if (music) for (const v of await q(`SELECT id FROM covers WHERE project_id=$1 AND source_asset_id=$2 AND status='fitting' ORDER BY version_no`, [p.id, src.id], t)) await enqueueFit(p, v.id, v.id !== now.cover_id, t); return now;
   });
-  if (!kept) await dropAssets('id=ANY($1)', [[music, voice]]); return r.voice; // the song has another recording by now, or it was split meanwhile
+  if (!kept) await dropAssets('id=ANY($1)', [[music, voice].filter(Boolean)]); return r.voice; // the song has another recording by now, or it was split meanwhile
 }
 /** The timing of an instrumental without a singer: as in the user's recording, mapped over by harmony. */
 async function byHarmony(p: Row, cv: Row, ly: Row) {

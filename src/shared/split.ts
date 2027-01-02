@@ -22,6 +22,9 @@ export const STRONG: Splitter = {
   voice(a, s) { const { bins, frames } = this, n = bins * frames, out = new Float32Array(4 * n); for (let c = 0; c < 2; c++) for (let k = 0; k < bins; k++) for (let f = 0, o = (2 * k + c) * frames * 2, i = 2 * c * n + k * frames; f < frames; f++, o += 2, i++) { out[i] = s[i] * a[o] - s[n + i] * a[o + 1]; out[n + i] = s[i] * a[o + 1] + s[n + i] * a[o]; } return out; },
 };
 
+/** The same in larger steps: neighbouring pieces share one second instead of three. That does for a singer whose words are all that is wanted, and it leaves out every fifth piece. */
+export const HASTY: Splitter = { ...STRONG, step: 441000 };
+
 /** The way to the spectrum of a piece and back. Both channels go through one transform: left as the real part, right as the imaginary one. */
 function transform({ size, hop, frames, bins, window, scale }: Splitter) {
   const fft = makeFft(size), re = new Float64Array(size), im = new Float64Array(size), half = size / 2, n = bins * frames, long = (frames - 1) * hop, cover = new Float64Array(long + size); for (let f = 0; f < frames; f++) for (let i = 0; i < size; i++) cover[f * hop + i] += window[i] ** 2; // how much the overlapping frames add up to at each sample

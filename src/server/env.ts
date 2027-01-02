@@ -45,7 +45,8 @@ export const env = {
   workerCpu: num('WORKER_CPU', 1),
   /** Where the models for taking out the singer are, if they came with the installation. */
   modelsDir: resolve(str('MODELS_DIR', `${str('DATA_DIR', './data')}/models`)),
-  voiceThreads: num('VOICE_THREADS', Math.min(4, availableParallelism())),
+  /** How many threads the models get that take out the singer and listen to them. If several numbers are given, the studio tries them out on the first pieces of a song. */
+  voiceThreads: str('VOICE_THREADS', [Math.min(4, availableParallelism()), 8, 16].filter((n, i) => !i || n <= availableParallelism()).join()).split(',').map(Number),
   renderProcesses: num('RENDER_PROCESSES', Math.min(4, Math.max(1, Math.floor(cpus().length / 2)))),
   /** open, closed, or first: the first person to register owns the studio and then it closes. */
   signups: str('SIGNUPS', railway ? 'first' : 'open'),

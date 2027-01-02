@@ -1,17 +1,17 @@
 /** Splitting a recording into music and singer, and moving that singer onto music that was made again. Real processes, very small models. */
 import { afterAll, describe, expect, test } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { integratedLoudness } from '../src/shared/measure.ts';
 import { play, score, session } from './support/band.ts';
 import { phrase, type Sung } from './support/singer.ts';
 import { writeWav } from './support/synth.ts';
-import { tinyModels } from './support/tiny-models.ts';
+import { QUICK, tinyModels } from './support/tiny-models.ts';
 
-const dir = mkdtempSync(join(tmpdir(), 'kcs-remake-')); process.env.MODELS_DIR = tinyModels(join(dir, 'models')); process.env.DATA_DIR = join(dir, 'data');
-const { remake, separate } = await import('../src/server/services/voice.ts');
+const dir = mkdtempSync(join(tmpdir(), 'kcs-remake-')); process.env.MODELS_DIR = tinyModels(join(dir, 'models')); process.env.DATA_DIR = join(dir, 'data'); process.env.VOICE_THREADS = '1,2'; // so that the splitter is opened anew between the first pieces
+const { remake, separate, singerAlone } = await import('../src/server/services/voice.ts');
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 const RATE = 44100, never = new AbortController().signal, WORDS: Sung[] = [...phrase(6, 'morning light is moving'), ...phrase(10, 'over silver water'), ...phrase(16.5, 'nobody hears this'), ...phrase(24, 'golden rivers carry home')]; let n = 0;
@@ -33,6 +33,10 @@ describe('splitting a recording', () => {
     expect(Math.abs(tone(v, 2200, 7.52, 7.56) - tone(pcm(song), 2200, 7.52, 7.56) - (tone(m, 110, 1, 5) - tone(music, 110, 1, 5)) - 20 * Math.log10(2))).toBeLessThan(0.5);
   });
   test('says so if nobody sings in it', async () => expect(await separate(save('band.wav', music), fresh(), { signal: never })).toBeNull());
+  test('gives the singer alone, from a quicker model, if nothing but their words are wanted', async () => {
+    const at = fresh(), r = (await singerAlone(song, at, { signal: never }))!, v = pcm(r.voice); expect(readdirSync(at)).toEqual(['voice.flac']); expect(v.length).toBe(pcm(song).length); expect(r.duration).toBeCloseTo(SECONDS, 2);
+    expect(sung(v) - sung(pcm(song))).toBeCloseTo(20 * Math.log10(QUICK), 1); expect(await singerAlone(save('only the band.wav', music), fresh(), { signal: never })).toBeNull();
+  });
 });
 
 describe('music that was made again', () => {

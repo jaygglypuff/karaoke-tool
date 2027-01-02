@@ -134,7 +134,7 @@ Nobody was asked about these. Each says what it costs if it was the wrong call. 
 
 **The words**
 
-- They are written down without asking first, for every song that has none, also for songs with a new arrangement. For that the recording is split if the version has no singer of its own. Cost: several minutes of computing for a song whose words the user would have pasted.
+- They are written down without asking first, for every song that has none, also for songs with a new arrangement. For that the singer is taken out of the recording if the version has none of its own. Cost: several minutes of computing for a song whose words the user would have pasted.
 - The model is Whisper large-v3-turbo in 4 bits, the best of seven on the user's own covers. Cost: 760 MB more in the server image and about 2 GB of memory while it writes. Several models together would have reached 81 to 86 % instead of 69 to 72 % on mixed songs, for twice the download and the time.
 - At most two languages for each song. Where the model is not sure, it writes both and the likelier text wins. Cost: up to twice the time. Without it, a mixed song fell from 69 % to 34 %.
 - Line breaks come from the model's own marks, pauses, held words and capitals, at most 44 letters a line. Cost: now and then a line breaks in an odd place, and the user joins or splits it.
@@ -146,7 +146,20 @@ Nobody was asked about these. Each says what it costs if it was the wrong call. 
 - Words that arrive while somebody types never take the place of theirs. A button puts them in.
 - Corrected words still need the tick that they may be used. Words confirmed without a change need one click.
 - Writing words runs beside everything else and never stops a song. Singers are worked on in this order: what somebody waits for, words and spare versions, singers that are taken out in advance. Cost: a song that nobody has taken to ACE Music yet is split later.
-- A version without a singer of its own is timed on the recording's singer, moved along the way.
+- A version without a singer of its own is timed on the recording's singer, moved along the way. That singer is taken out for it if nobody has done so yet, also for words that were there before the version was. Cost: the song waits for that. By the estimate that was used before, the words of a short test song were up to 0.36 s off, on the singer 0.03 s.
+
+**Speed**
+
+The user, on the same day: "why is it slow? Is there any optimization needed". The first live song of 4 min 37 s needed 38 minutes for its words, and almost all of that went into taking out the singer.
+
+- Where nobody will hear the singer, a smaller model takes them out: for words, and for the times of words. Measured on four covers against their own words: 803 of 951 were right, and 793 with the big model. In three of them 98 or 99 % of the words began within a tenth of a second of where the big one puts them, in the fourth 91 %. Cost: a quiet line can get lost, one of 183 here. The page names it, and it can be added.
+- Wherever singer or music are heard, in covers and in songs that are re-produced, the big model stays.
+- The small model works in steps of 10 s instead of 8. Cost: none was found.
+- A voice for words only is kept without its music. If the song is re-produced later, the recording is split properly and that voice goes. Cost: then the work is done twice.
+- The splitters are opened with 32-bit numbers, and the threads of all models wait calmly. Neither changes what comes out: the difference lies 70 dB below the song.
+- How many threads are best is tried out on the server with the first pieces of each song, because nobody can tell beforehand. Cost: those pieces are a little slower. `VOICE_THREADS` with a single number turns it off.
+- Not done, as the model already has the best form: another writing model. In 8 bits it writes seven times slower.
+- The page names the time that is left instead of promising "a few minutes". Cost: it is an estimate that changes while one watches.
 
 **Video, sound and files**
 

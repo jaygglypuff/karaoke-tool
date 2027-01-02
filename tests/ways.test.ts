@@ -34,6 +34,10 @@ describe('a song that changes over', () => {
   test('a split that is not needed any more is called off', async () => {
     const id = await add('Changed Its Mind', { workflow: 'reproduce' }); await until('it is being split', async () => (await c.project(id)).jobs.some((j: any) => j.type === 'separate')); await change(id, 'arrange'); expect(await count(`jobs WHERE project_id=$1 AND type='separate' AND status IN ('queued','running')`, id)).toBe(0); expect((await c.reach(id, 'awaiting_cover')).prompts).toHaveLength(1);
   });
+  test('a singer who is being taken out for nothing but the words makes way for the whole split', async () => {
+    const id = await arranged('Words Given'), separating = async () => (await s.db.query(`SELECT status, payload ? 'for' AS words FROM jobs WHERE project_id=$1 AND type='separate' ORDER BY created_at`, [id])).rows; await c.put(`/api/projects/${id}/lyrics`, { body: 'Morning light is moving\nOver silver water\nGolden rivers carry home', rightsConfirmed: true, version: 0 }); await bring(id, [['new.wav', wav(A.band({ again: true }))]]);
+    await until('the singer is being taken out', async () => (await separating())[0]?.status === 'running'); await change(id, 'reproduce'); const p = await split(id); expect(p.singer).toEqual(p.parts.voice); expect(await count(`assets WHERE project_id=$1 AND kind LIKE 'original%'`, id)).toBe(2); expect(await separating()).toEqual([{ status: 'dismissed', words: true }, { status: 'done', words: false }]);
+  });
   test('no cover is ordered for a re-produced song: not by the studio, not by Claude, and not by Claude on its own', async () => {
     for (const [path, body] of [['generate', {}], ['covers/start', {}], ['claude', { do: 'cover' }]] as const) await expect(c.post(`/api/projects/${changed}/${path}`, body), path).rejects.toMatchObject({ status: 409, message: expect.stringMatching(NO) });
     await expect(claude('start_cover', { id: changed })).rejects.toThrow(NO); expect((await claude('get_song', { id: changed })).way).toMatch(NO); expect((await claude('list_songs')).songs.map((x: any) => x.id)).not.toContain(changed);
