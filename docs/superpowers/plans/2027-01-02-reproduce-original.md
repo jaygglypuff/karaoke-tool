@@ -192,3 +192,104 @@ Rules: a job whose song has another recording by then throws its files away. The
 **Files:** Modify `README.md`, `docs/ARCHITECTURE.md`, and the spec where building it taught something
 
 - [ ] **Step 1:** Describe the way, its settings and its limits. **Step 2:** all tests, both builds, the browser run; the tests that were there before pass unchanged. **Step 3:** run the real models once over a real song and a cover of its instrumental. **Step 4:** commit, push.
+
+---
+
+# The new direction
+
+On 2 January 2027 the user changed the direction: whole song instead of instrumental, Idea with a fixed prompt instead of Custom, and the words, their timing and the closest version found by the studio. The design has a chapter on it. The tasks below replace what tasks 1, 2, 3, 4 and 6 say about fitting, steps and clicks; everything else of them stays. Two lines of the Global Constraints change:
+
+- The prompt is the user's own, word for word (724 characters). It is not stored among the prompts and cannot be edited on this way.
+- The clicks, in this order: Create, Idea, Cover a song, add the whole song as MP3 (or From library), wait until it has been read, paste the prompt, look at the model and the cost, Generate, Library, Download, MP3.
+
+**More names**
+
+| What | Name |
+| --- | --- |
+| Job | `words`: writes the words down from the recording's singer |
+| Source of lyrics | `heard` |
+| Setting | `settings.videoSound: 'singer' \| 'music'`, absent means `'singer'` |
+| Download | `GET /api/projects/:id/song.mp3` |
+
+**Review Focus**
+
+1. A break or a whole verse is missing in the new music, and its chords are the same as those after it: the words of the second half must not come early or late by that part (Task 8).
+2. A phrase of the singer runs over the place where something is missing: no half words, no two singers at once (Task 9).
+3. The files come back before the recording is split, or while the words are being written down: nothing is refused, lost or done twice (Tasks 10, 11).
+4. The user types or loads words while the studio is still writing them down: theirs stay (Task 11).
+5. Nobody sings, or sings in a way no words can be made out of: the song does not fail, it asks for the words as before (Task 11).
+
+### Task 8: Every passage of the recording in the new music
+
+**Files:** Create `src/shared/way.ts`, `tests/way.test.ts`. Modify `tests/support/band.ts`. Delete `src/shared/fit.ts` and `tests/fit.test.ts` (new on this branch) once Task 9 no longer uses them.
+
+**Interfaces — produces:**
+- `WAY_RATE = 8000`: both sounds in mono at this rate
+- `interface Passage { from: number; to: number; at: number[] }`: whole seconds of the recording, and for each of them the second of the new music
+- `interface Way { passages: Passage[]; pace: number; up: number; score: number }`: `pace` 1.06 is 6 % faster, `up` is how many keys higher, 0 to 11
+- `wayOf(recording: Float32Array, made: Float32Array): Way | null`: null means other music
+- `placeIn(p: Passage, t: number): number` and `timeAt(p: Passage, place: number): number`: there and back, also a little beyond the ends
+- `differences(way: Way, recording: number, made: number): { left: Span[]; added: Span[] }`: what the new music leaves out, in seconds of the recording, and what it has more, in its own seconds; `type Span = [number, number]`
+- `inTune(music: Float32Array, voice: Float32Array): number | null`
+
+Method, checked on five covers that Idea and Custom made of two songs, and on two sung covers against their own scores with bars cut out, played twice, 5 % slower and 6 % faster: the twelve notes four times a second give the tempo and the key. Then one search over all places at once: for every second of the recording, 6 s around it are compared with every place of the new music, by where beats begin, where notes begin, and by the chords. The best way through keeps the order. Leaving the line costs something, going on costs nothing. At last the way is made exact to a few milliseconds.
+
+- [ ] **Step 1:** Failing tests: the same order with a drift is followed within 25 ms; a part cut out or played twice is found within 1 s of its place, and everything after it is right within 25 ms; all at once with another tempo and a missing opening; a loop in which only the tune goes on; another key; other songs are null; silence, scraps and long breaks give null or finite numbers.
+- [ ] **Step 2:** Run, see them fail. Implement. Run: PASS.
+- [ ] **Step 3:** Run it on the real covers in the scratchpad: same passages as the scores give. Commit.
+
+### Task 9: The singer moves, the music stays
+
+**Files:** Create `src/shared/carry.ts`, `tests/carry.test.ts`. Modify `src/server/services/voice-process.ts`, `voice.ts`, `src/shared/quality.ts`, `tests/remake.test.ts`, `tests/units.test.ts`
+
+**Interfaces — produces:**
+- `interface Stretch { from: number; to: number; passage: Passage }`
+- `stretchesOf(voice: Float32Array, rate: number, way: Way, made: number): { keep: Stretch[]; unsung: number }`: cut where the singer is quietest near each leap; `unsung` is how many seconds of singing have no place
+- `carried(voice: Float32Array[], rate: number, keep: Stretch[], length: number): Float32Array[]`
+- Task `remake` takes `{ made, song, music, voice, dir }` and answers `{ refused } | { mixed, sung, voice, mp3?, duration, words, fit }`. `mp3` only if the file was no MP3.
+- `Fitting { found: number; pace: number; up: number; left: Span[]; added: Span[]; unsung: number; harmony: number | null; score: number }`
+- `closer(a: Qc, b: Qc): boolean`: a failed version is never closer; otherwise the higher score
+- Checks: `parts` "Same parts as your recording", `tempo` "Same tempo", `harmony` "Fits the singer"
+
+- [ ] **Step 1:** Failing tests: an unchanged way gives the singer back to the sample; 6 % faster keeps the pitch within 3 cents and every word within 20 ms; at a leap no word is cut, nothing sounds twice; what has no place is silent and counted.
+- [ ] **Step 2:** Failing tests with the tiny models: the new music is not touched, neither its length nor its loudness; the singer is as loud to it as to the original music within 1 dB; each refusal (other song, own recording, somebody sings).
+- [ ] **Step 3:** Run, see them fail, implement, run again, commit.
+
+### Task 10: Steps, hand-in, the closest version
+
+**Files:** Modify `src/shared/next-step.ts`, `src/server/jobs/pipeline.ts`, `handlers.ts`, `src/server/services/reproduce.ts`, `src/server/routes/projects.ts`, `mcp.ts`, `src/shared/names.ts`, `tests/units.test.ts`, `tests/reproduce.test.ts`, `tests/ways.test.ts`
+
+- The song waits for the new music (`awaiting_instrumental`) as soon as it has been measured. `separate` runs beside it and holds nothing up. Files may come before it is done; then the version waits for it.
+- If the split fails, the song says why, with "Try again".
+- `GET /api/projects/:id/song.mp3`: an MP3 is handed out as it is, anything else is converted on the way. Never larger than 320 kbit/s.
+- Of the versions made from the same recording, the closest one is used until one is approved. It is marked as such.
+- The whole song handed back in is refused: "This is your own recording again."
+
+- [ ] **Step 1:** Failing tests for each line. **Step 2:** implement, run, commit.
+
+### Task 11: The studio writes the words down
+
+**Files:** Create `src/shared/dictate.ts`, `tests/dictate.test.ts`, `tests/words.test.ts`. Modify `models.ts`, `fetch-models.ts`, `Dockerfile`, `voice-process.ts`, `voice.ts`, `queue.ts`, `pipeline.ts`, `handlers.ts`, `next-step.ts`, `routes/projects.ts`, `tests/support/tiny-models.ts`, `tests/units.test.ts`
+
+- Model: `onnx-community/whisper-large-v3-turbo`, 4 bit, 760 MB, MIT licence. On three singers it got nearly every word, in about a third of the song's length.
+- `dictate(voice: Float32Array, model: Writer, o): Promise<{ text: string; language: string } | null>`: one line for each phrase, an empty line where the singer pauses longer
+- Job `words` in the lane `voice`. On this way it starts as soon as the recording is split. On the other way it starts when the song would ask for words: then the recording is split first, unless the version has its own singer.
+- It saves with source `heard`, unchecked, and only if the song still has no words.
+- If it fails or hears nothing, the song asks for words as before and says why. `POST /api/projects/:id/words` tries again.
+- A version without its own singer is timed on the recording's singer, moved along the way of Task 8, if the recording is split. Otherwise by harmony, as today.
+
+- [ ] **Step 1:** Failing tests: `dictate` with a stand-in model; the job on both ways; words typed meanwhile stay; nobody sings. **Step 2:** implement, run, commit.
+
+### Task 12: The pages
+
+**Files:** Modify `src/web/pages/reproduce.tsx`, `cover.tsx`, `project.tsx`, `parts.tsx`, `deliver.tsx`, `design.tsx`, `src/web/audio.tsx`, `src/server/services/render.ts`, `tests/live/web.mts`
+
+- The clicks with the download and the prompt. The prompt has a copy button and is shown in full.
+- Words that were heard: "The studio wrote these words down from your recording." Read, correct, confirm.
+- On the video's page: "Sound of the video", with the original singer or music only.
+- [ ] **Step 1:** Extend the browser run, see it fail. **Step 2:** implement, run, look at each page, wide and narrow. Commit.
+
+### Task 13: Documents and the whole
+
+As Task 7. Also: the real models once over a whole real song, from the recording to the words, and over a cover with known cuts.
+
