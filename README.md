@@ -4,6 +4,8 @@ Makes covers of your own recordings with ACE Music and turns them into karaoke v
 
 ACE Music first sings the cover. The studio then takes the singer out, times every word on that singer, and puts the words over the music that is left. Both come from the same take, so they always fit.
 
+A song can also [keep its own music and singer](#re-produce-the-original): ACE Music plays your recording once more without anybody singing, and the studio moves the original singer and the words onto what comes back.
+
 There are two ways to make the covers:
 
 - **With your plans (no extra bill):** Claude makes them, using the ACE Music connector and your ACE Music plan's credits, and delivers them to the studio. The studio can [start Claude by itself](#let-claude-start-by-itself), or you ask in a chat. Needs a paid ACE Music plan, because downloads do.
@@ -40,7 +42,7 @@ This uses one service, a PostgreSQL database and a storage bucket. Your computer
 5. Deploy, open the domain and **create your account straight away**. The first account owns the studio, and then registration closes.
 6. In the studio, open **Settings** and follow the steps under **Claude**, then those under **Claude by itself**.
 
-Taking the singer out of one version needs up to 3 GB of memory and about 20 minutes of one processor core, spread over several. At Railway's prices of January 2027 that is a cent or two. Give the service 8 GB or more as its memory limit. `VOICE_THREADS` sets how many cores it may use at once (4 if nothing is set).
+Taking the singer out of one version needs up to 3 GB of memory and about 20 minutes of one processor core, spread over several. At Railway's prices of January 2027 that is a cent or two. Writing down the words of a song, where none came with it, needs up to 2.4 GB and 5 to 10 minutes of one core more. Give the service 8 GB or more as its memory limit. `VOICE_THREADS` sets how many cores it may use at once (4 if nothing is set).
 
 Keep a copy of `APP_SECRET`. `PAID_APIS=off` is a lock: API keys are ignored, so the studio cannot run up an ACE Music or Claude API bill. Railway itself bills usage above what your plan includes, mostly memory and, while videos render, CPU. Set a usage limit in your Railway workspace if you want a hard stop. `scripts/backup.sh` is for Docker installs; on Railway, use its database backups and download finished songs from the studio.
 
@@ -82,6 +84,35 @@ The pencil next to the song's title changes the title, the singer and all other 
 
 You can run several chats at once. Each one takes its own songs, so none is made or paid for twice. If you close a chat half-way, its song is free again after 30 minutes, or at once with **Claude has stopped** on the song's page.
 
+## Re-produce the original
+
+Here ACE Music gets no style at all. It plays your whole recording again as an instrumental, and the original singer goes on top. Choose **Re-produce the original** under **How the music is made** when you add a song, or change a song to it on its Arrangement tab. The other way stays as it is, with its styles and prompts, and you can change back at any time.
+
+1. Add your recording. Once it has been measured, the Cover tab has **Your song as MP3**: all of it, with its singer, converted if it was something else.
+2. On [acemusic.ai](https://acemusic.ai/create/?mode=prompt), open **Create**, then **Idea**. Choose **Cover a song**, add that file, and wait until ACE Music has read it. If the song is in your library there already, **From library** uses no upload minutes.
+3. Paste the prompt from the Cover tab. It is the same for every song.
+4. Check that the model is **ACE Music v1.1 Preview**, look at the price (normally 4 credits for two versions), and choose **Generate**.
+5. Download both versions as MP3 and add them on the Cover tab, one after the other or together.
+
+These clicks are yours, because ACE Music's terms do not let a program use its website. The rest happens by itself:
+
+- **The closest version.** The studio looks for every passage of your recording in the new music, by its beats and harmonies. Once all files have been compared, the song goes on with the one that is closest. The others stay, and you can change to them.
+- **What is different.** ACE Music promises neither the length nor the arrangement, whatever the prompt says. In our tests it left out an opening, left out a break, or played 7 % faster. The Cover tab names every such difference and its time. **Your recording** and the new version can be compared at the same moment of the song.
+- **The singer** is taken out of your recording and moved onto the new music. The music itself stays the file that ACE Music made. What the new music leaves out is not sung either.
+- **The words** are written down from the singer, with a free model on your own server, and timed on the new music. They are a draft: with English singers about nine of ten words were right in our tests, with songs that mix English and Tagalog about seven of ten. You read and correct them while the song plays. ACE Music also reads the words of every upload, and a chat with both connectors can [bring those over](#make-covers-with-claude): the Lyrics tab has the sentence for it.
+- **The markers**, such as *Intro* or *Interlude*, stand where nobody sings in the new music.
+
+**Sound of the video** decides whether the video plays the original singer on the new music, or the music alone for people to sing to.
+
+Where it ends:
+
+- ACE Music v1.1 takes songs of up to 7 minutes and 20 seconds.
+- If the new music is in another key, the singer does not fit it. The page says so. Use the other version, or the music alone.
+- A song that repeats the same few bars all the time sounds the same in many places. There a missing repeat can stay unnoticed, so listen before you approve.
+- If the new music is more than about 15 % faster or slower than your recording, its words are still timed, but the original singer does not sound natural on it. The page says so here too. Use the other version, or the music alone.
+- A file that has somebody singing in it, or that is another song, is refused with the reason.
+- The original singer stays in the result, so your rights have to cover that recording too.
+
 ## Run it inside Claude
 
 The studio also exists as a Claude artifact: a page that opens in Claude. It uses your ACE Music and Claude plans and nothing else, so there is no extra bill.
@@ -99,6 +130,8 @@ To time the words on the singer, the page needs one free file of 95 MB, once on 
 | Keeps working when everything is closed | Yes | No, keep the page open |
 | Covers | Claude orders and delivers them, or the ACE Music API | You make them on acemusic.ai and carry the files across |
 | Taking the singer out | By itself | With ACE Music's **Get stems**, or the free page of Stem Fission |
+| [Re-produce the original](#re-produce-the-original) | Yes | No |
+| Words that did not come with the cover | Written down by itself, and you check them | You put them in |
 | Many songs | Lists of hundreds | A few at a time |
 | Drive, Dropbox, OneDrive, YouTube, Facebook | Yes | No, you download the files |
 | Where songs are kept | Your server and bucket | This browser, and a copy of the words, timing and design in your Claude account |
@@ -109,7 +142,7 @@ An artifact is private until its owner shares it, and everyone who opens it has 
 
 ## Install with Docker
 
-You need Docker with Compose. Plan for at least 4 CPU cores and 6 GB of memory. Rendering and taking out the singer use every core you give them. The image is about 2 GB, and 0.8 GB of that is the two models.
+You need Docker with Compose. Plan for at least 4 CPU cores and 6 GB of memory. Rendering and taking out the singer use every core you give them. The image is about 2.8 GB, and 1.6 GB of that are the three models.
 
 ```sh
 cp .env.example .env
@@ -193,6 +226,6 @@ The tests start the real API and worker on throwaway databases. They replace the
 
 ## Rights
 
-The app records how you hold the rights to each recording, and asks again before publishing. A new arrangement does not clear the composition: publishing a cover usually needs a licence, and a lyric video usually needs a synchronization licence as well. It does not download from streaming services or copy lyrics from websites. The words are those that ACE Music hears in your own recording, or those you give it.
+The app records how you hold the rights to each recording, and asks again before publishing. A new arrangement does not clear the composition: publishing a cover usually needs a licence, and a lyric video usually needs a synchronization licence as well. If the original singer is heard, as in a song that is re-produced, you also need the rights to that recording. The app does not download from streaming services or copy lyrics from websites. The words are those that ACE Music or the studio hears in your own recording, or those you give it.
 
-The models that come with the server are free to use under the Apache 2.0 licence: [Mel-Band RoFormer "Duality"](https://huggingface.co/musetric/aname-mel-band-roformer-duality-onnx) takes the singer out, and [omniASR CTC 300M](https://huggingface.co/SajayR/omniasr-ctc-300m-forced-aligner) times the words. The file you add to the version inside Claude is [wav2vec2-base-960h](https://huggingface.co/Xenova/wav2vec2-base-960h), under the same licence.
+The models that come with the server are free to use. Two are under the Apache 2.0 licence: [Mel-Band RoFormer "Duality"](https://huggingface.co/musetric/aname-mel-band-roformer-duality-onnx) takes the singer out, and [omniASR CTC 300M](https://huggingface.co/SajayR/omniasr-ctc-300m-forced-aligner) times the words. [Whisper large-v3-turbo](https://huggingface.co/onnx-community/whisper-large-v3-turbo), under the MIT licence, writes the words down. The file you add to the version inside Claude is [wav2vec2-base-960h](https://huggingface.co/Xenova/wav2vec2-base-960h), under the same licence.

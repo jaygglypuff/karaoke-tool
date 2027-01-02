@@ -93,9 +93,9 @@ Pushing such music back onto the recording would mean cutting it up. So it is th
 1. **At ACE Music.** The song's page has the whole song as an MP3, the clicks for Idea and the prompt with a copy button. This is there as soon as the recording is, without waiting for the split.
 2. **Split.** Meanwhile the studio takes the singer out of the recording. The singer is needed for the words, their timing and the mix, and no longer goes to ACE Music.
 3. **Words.** If the song has none, the studio writes them down from that singer, with a free speech model that runs on the server. Nothing is sent anywhere. The user reads them while the song plays, corrects what was misheard, and confirms them. This works for songs with a new arrangement too, when a cover brought no words.
-4. **Finding every passage.** For every second of the recording the studio looks for the same place in the new music, by chords, beats and the beginnings of notes. The order is kept. Parts may be missing or added, the tempo may differ by up to 14 %, and the key may differ. It compares with the whole song, because the new music plays the tune that the singer sings: without the tune, a part that sounds like the next one is taken for it.
+4. **Finding every passage.** For every second of the recording the studio looks for the same place in the new music, by chords, beats and the beginnings of notes. The order is kept. Parts may be missing or added, and tempo and key may differ. More than 15 % faster or slower is a failed check: the words still fit, but the original singer does not sound natural any more. It compares with the whole song, because the new music plays the tune that the singer sings: without the tune, a part that sounds like the next one is taken for it.
 5. **Moving.** The singer follows the new music, faster or slower without a change of pitch, cut only in a pause. What the new music leaves out is left out. The existing timer then times the words on that singer, so words, cues and video have one clock: the new music's.
-6. **The closest version.** ACE Music makes two. The studio uses the one that has more of the recording in its order, and says what is different: a missing opening, another tempo, another ending, another key, somebody singing.
+6. **The closest version.** ACE Music makes two. The studio uses the one that has more of the recording in its order, and says what is different: a missing opening, another tempo, another ending, another key, somebody singing. The song waits until every file that was added has been compared, also when it runs on its own. A version that the user has approved stays in use until they pick another.
 7. **Listening, video and export** go on as before. The video can play the new music alone or with the original singer on top, and the user can switch between the two.
 
 ## Limits
@@ -104,4 +104,70 @@ Pushing such music back onto the recording would mean cutting it up. So it is th
 - A cover with ACE Music v1.1 costs 4 credits for two versions, takes a song of up to 7 min 20 s, and the download needs a paid plan.
 - ACE Music promises neither the length nor the same arrangement, whatever the prompt says.
 - Automatic words can be wrong. They count as unchecked until the user has confirmed them.
+- The singer is not moved to another key. If the new music stands in another key, the page says that they do not fit.
+- In a song that repeats the same few bars all the time, a missing repeat can go unnoticed, because it sounds the same in many places.
 - The video with the original singer needs rights to that recording as well.
+
+## Decisions made while building
+
+Nobody was asked about these. Each says what it costs if it was the wrong call. Where nothing is said, it costs nothing or is undone with a click.
+
+**The new music**
+
+- It stays exactly as ACE Music made it. Cost: a version is not as long as the recording, and lines whose part is missing have no place in it.
+- It is compared with the whole song, not with its instrumental. With the instrumental alone, the search slid by a whole 14 s loop in one of the user's songs.
+- The tempo is read from how beats and notes repeat. Chords decide only where that is unclear.
+- Shorter music, a missing opening or missing parts are reported, not refused. Cost: a poor file becomes a version that has to be passed over. The check "Length" only finds files under 25 s.
+- More than 15 % faster or slower is taken too, as a failed check. Cost: the singer sounds stretched on it. Such a version is used only if there is no better one, and it is never approved by itself.
+- The singer is not moved to another key. "Fits the singer" then fails, whatever the singer's own measure says. Cost: that version can only be used as music alone, and the mode that runs by itself stops and asks.
+- If hardly anybody sings, "Fits the singer" says that it cannot tell, and asks somebody to listen.
+- The recording itself, or a file that was downloaded from the song's page, is refused at once. The same music in another format is found when it is compared.
+- A file that cannot be used is thrown away at once. After a technical failure it is kept, so that trying again needs no second upload. Cost: a few MB until then.
+- A file that is neither MP3, WAV nor FLAC becomes an MP3, and the file itself is not kept.
+
+**Which version is used**
+
+- The song goes on, and calls the user, only when every file that was added has been compared. Then the closest one is used. Cost: a minute or two with two files. Any version that is ready can be heard and approved before that.
+- "Closest" weighs what speaks for a version, less 0.1 for each percent of tempo, 1 for another key, a 60th for each added second and a 20th for each second of singing without a place. Of two that are equal the first stays. Cost: the other one is a click away.
+- A version made in the other way, or from another recording, gives way to new music, unless it was approved. They cannot be compared.
+- Files that are handed in early are kept and wait until the singer has been taken out. If that fails, another file starts it again.
+
+**The words**
+
+- They are written down without asking first, for every song that has none, also for songs with a new arrangement. For that the recording is split if the version has no singer of its own. Cost: several minutes of computing for a song whose words the user would have pasted.
+- The model is Whisper large-v3-turbo in 4 bits, the best of seven on the user's own covers. Cost: 760 MB more in the server image and about 2 GB of memory while it writes. Several models together would have reached 81 to 86 % instead of 69 to 72 % on mixed songs, for twice the download and the time.
+- At most two languages for each song. Where the model is not sure, it writes both and the likelier text wins. Cost: up to twice the time. Without it, a mixed song fell from 69 % to 34 %.
+- Line breaks come from the model's own marks, pauses, held words and capitals, at most 44 letters a line. Cost: now and then a line breaks in an odd place, and the user joins or splits it.
+- A line that the word timer cannot find in the singing is left out. Cost: now and then a badly heard line is missing, and the user types it.
+- Words in the recording's own file are used if there are at least 4 lines and 15 words. They count as unread.
+- Words that nobody has read go when the recording is exchanged. Words that somebody has read stay.
+- Words that the studio heard and nobody has read are not given to ACE Music to sing. It hears the recording itself, and better.
+- ACE Music's remarks on the music are told by their small first letter and left out of the words that Claude brings. "[Solo: guitar]" becomes "[Solo]". Cost: a marker can lose an addition that somebody dictated.
+- Words that arrive while somebody types never take the place of theirs. A button puts them in.
+- Corrected words still need the tick that they may be used. Words confirmed without a change need one click.
+- Writing words runs beside everything else and never stops a song. Singers are worked on in this order: what somebody waits for, words and spare versions, singers that are taken out in advance. Cost: a song that nobody has taken to ACE Music yet is split later.
+- A version without a singer of its own is timed on the recording's singer, moved along the way.
+
+**Video, sound and files**
+
+- The video plays the original singer, unless "Music only" is chosen. Cost: one click for a karaoke video without a singer. The choice is made when a song is created and on the page of its video.
+- Such a video is called "Karaoke with Singer" and announced as a lyric video. Everything else would be untrue. Cost: two kinds of names in one folder.
+- Lossless files and MP3s with the singer go into a folder "With the Singer". The library lists them too.
+- The Cover tab offers "With the singer" and "Music only" as downloads. When comparing, "With the singer" is heard first, and every sound goes on at the same moment of the song.
+- The song's MP3 is made when it is asked for, at 320 kbit/s. An MP3 that was uploaded is handed out as it came. Cost: a few seconds before the download of a WAV or FLAC starts.
+
+**The pages, and changing the way**
+
+- The Arrangement tab of an ordinary song has a panel below everything else, "Or keep the original singer", that leads to the new way.
+- The tab with the words has a player for every song with a singer, because words can only be checked while one hears them.
+- On narrow phones the names of the sounds wrap, long texts to copy stand under their button, and badges in lists are as wide as their words. This also changes two older pages a little.
+- A finished song that changes over keeps its version and stays finished while its recording is split. Cost: a few minutes of computing if the user changes their mind twice. Changing back calls the splitting off, unless a version waits for it.
+- A re-produced song needs no arrangement, and an arrangement that failed does not stop it.
+- The two halves of another ACE Music song, dropped on a re-produced song, become a version of their own.
+
+**How it was built**
+
+- The changed direction was built from the user's direct instruction, without a separate approval of the changed design. Cost: some rework if a detail was meant differently.
+- The plan was carried out without waiting for a review of it. The final review was done by its own author, which is weaker than a fresh pair of eyes.
+- What the first approach decided about evening out the tempo and laying new music onto the recording went with it.
+- Tests stand where they can run beside each other: the voice process, the whole way with a studio, and changing the way each have a file of their own.

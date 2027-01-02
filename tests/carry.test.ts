@@ -16,10 +16,10 @@ describe('moving the singer onto new music', () => {
   it('leaves them as they are, to the sample, where the music keeps its pace', () => {
     const x = sing(30, [[1, 5], [7, 12], [20, 28]]), { y, unsung } = move(x, way(line(0, 30, 0.5)), 31); expect(y.length).toBe(31 * RATE); expect(unsung).toBe(0); for (let i = RATE; i < 29 * RATE; i++) if (y[i + RATE / 2] !== x[i]) throw new Error(`Another sample at ${i / RATE} s`);
   });
-  it.each([1.065, 0.94])('follows music at %s times the pace, and keeps every note at its pitch', (pace) => {
+  it.each([1.065, 0.94, 0.79, 1.3])('follows music at %s times the pace, and keeps every note at its pitch', (pace) => {
     const parts: [number, number][] = Array.from({ length: 14 }, (_, i) => [1 + 2 * i, 2.5 + 2 * i]), x = sing(30, parts), { y, unsung } = move(x, way(line(0, 30, 0.3, 1 / pace)), 0.3 + 30 / pace), got = heard(y); expect(unsung).toBe(0); expect(got).toHaveLength(parts.length);
     got.forEach(([a, b], i) => { expect(Math.abs(a - (0.3 + parts[i][0] / pace))).toBeLessThan(0.02); expect(Math.abs(b - (0.3 + parts[i][1] / pace))).toBeLessThan(0.02); });
-    for (const hz of [95, 220, 440, 800]) { const z = move(sing(12, [[0, 12]], hz), way(line(0, 12, 0, 1 / pace)), 12 / pace).y; expect(Math.abs(1200 * Math.log2(pitch(z, 1, 9, hz) / hz))).toBeLessThan(3); for (let t = 1; t < 10; t += 0.05) expect(Math.abs(20 * Math.log10(level(z, t, t + 0.05) / level(x, 1.5, 2)))).toBeLessThan(1.5); } // and no holes in it
+    for (const hz of [95, 220, 440, 800]) { const z = move(sing(12, [[0, 12]], hz), way(line(0, 12, 0, 1 / pace)), 12 / pace).y; expect(Math.abs(1200 * Math.log2(pitch(z, 1, 9, hz) / hz))).toBeLessThan(3); for (let t = 1; t < Math.min(10, 12 / pace - 0.3); t += 0.05) expect(Math.abs(20 * Math.log10(level(z, t, t + 0.05) / level(x, 1.5, 2)))).toBeLessThan(1.5); } // and no holes in it
   });
   it('cuts between two phrases, not through one, where a part is missing', () => {
     const { y, keep, unsung } = move(sing(40, [[2, 4], [8.2, 10.9], [13, 14.2], [17.1, 19], [30, 32]]), way(line(0, 10, 0), line(16, 40, 10)), 34), got = heard(y); apart(keep); expect(keep).toHaveLength(2); expect(unsung).toBeCloseTo(1.2, 1);

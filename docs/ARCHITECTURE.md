@@ -10,7 +10,7 @@
  PostgreSQL ── all state: accounts, projects, versions, jobs, ACE tasks, usage, audit
     │  LISTEN/NOTIFY → live updates    │  SKIP LOCKED → job queue
  Worker process(es) ── analysis, ACE polling, QC, sync, rendering, cloud, publishing
-    │                 └─ one child process per song that is taken apart or timed (ONNX Runtime)
+    │                 └─ one child process per song that is taken apart, written down or timed (ONNX Runtime)
  Object storage (local disk or S3-compatible)      FFmpeg + canvas renderer
 ```
 
@@ -32,6 +32,11 @@ longer one. Files of a deleted song are removed by a `clean` job, which is saved
 identify → confirm version → source + rights → analyze → arrangement prompt → sung ACE cover
 → retrieve → take the singer out + QC → human approval → read the words → time them on the singer
 → render → cloud copy → publish (always reviewed)
+
+A song that is re-produced (`settings.workflow: 'reproduce'`) has another middle part: analyze → **the user takes the whole
+song through ACE Music's Idea** → compare each file with the recording and move the singer onto it + QC → the closest version
+→ human approval, and then the same as above. Beside that, as soon as the recording is analyzed, its singer is taken out and the
+words are written down. See [Re-producing a song](#re-producing-a-song).
 
 It stops for a person when the version is ambiguous, rights are unconfirmed, there is no source,
 lyrics are missing, QC fails, or something is about to be published. Single projects also stop before
@@ -63,26 +68,75 @@ Two songs made from the same text never play in step: ACE Music's own instrument
 So the studio asks for the cover **with** its singer and takes the singer out. Everything else follows from that one take.
 
 - `services/words.ts` reads the words from the MP3's own tag (`src/shared/id3.ts`), where ACE Music writes them with the names of the parts.
-  They fill the lyrics as a draft that a person has to read (`lyrics.reviewed`).
+  They fill the lyrics as a draft that a person has to read (`lyrics.reviewed`). If nobody has given any, a job writes them down from the
+  singer: see [Words from the singing](#words-from-the-singing).
 - `services/voice-process.ts` is a child process, because the models need up to 3 GB, which are given back when it ends.
   `src/shared/split.ts` cuts the song into overlapping pieces, asks the model for the voice, and subtracts it. The music is exactly as
   long as the song. If hardly any letters are heard in the song, nobody sings, and the file is kept as the instrumental it is.
 - A split from elsewhere (`services/intake.ts`, several files or a ZIP) has to be from the same take. `src/shared/take.ts` compares whole songs,
   finds the offset to a fraction of a millisecond, and refuses another take, even one of the same song at the same tempo.
-- `services/models.ts` names the exact files of both models. The image brings them along; otherwise they are fetched at first use.
+- `services/models.ts` names the exact files of the three models. The image brings them along; otherwise they are fetched at first use.
   A file with another checksum is never used.
 - Music without its singer is softer by what the voice brought along, often by 3 to 5 dB. `src/shared/level.ts` raises it to the loudness of the
   version with the singer: by 6 dB at most, not at all below half a decibel, and with a look-ahead limiter that keeps peaks under -1 dB
   true peak. It moves no sound in time, so the words still fit. MP3 and lossless file get the same gain, and the quality report names it.
 
+## Re-producing a song
+
+The other way round: ACE Music plays the recording again without a singer, and the recording's own singer goes on top. There is no style,
+no row in `prompts`, and no order to ACE Music from here. The user puts the song through **Idea** on ACE Music's website with one fixed
+prompt (`src/web/pages/reproduce.tsx`), because the connector makes songs from words and scores only, never from a sound file, and the terms
+of the site do not allow a program to use it.
+
+ACE Music v1.1 writes the song down as a score and plays that. So the new music keeps the melody and the harmonies, but it may leave out an
+opening or a break, run a few percent faster, end differently, or stand in another key, whatever the prompt asks for. Forcing it back
+onto the recording would mean cutting it up. **The music therefore stays the file that came, and everything that belongs to the recording
+moves onto it.**
+
+| Job | What it does |
+|---|---|
+| `separate` | Takes the singer out of the recording. Music and singer are kept in full quality (`parts`) and add up to the recording |
+| `words` | Writes the words down, if the song has none |
+| `fit`, for each file | Compares it with the whole recording, moves the singer, mixes, and writes the quality report. A file that is another song, or in which somebody sings, is refused with the reason |
+
+- **Finding every passage** (`src/shared/way.ts`). Other instruments play, so the sound itself cannot be compared. But beats and notes begin at
+  the same moments, and the chords follow each other in the same order. For every second of the recording both are searched in the whole new
+  file, for the likeliest pace and key, and the best way through all seconds gives the passages, exact to about 10 ms. It compares with the whole song, not
+  with its music alone, because the new music plays the tune that the singer sings. The score says how much speaks for it: the same music had 1.7 to
+  3.2, other songs 0.1 to 1.2 (1.55 when brought to the same tempo), and the limit is 1.5. It looks for a pace within about 15 % first, and
+  for one between 0.7 and 1.4 times as fast if the beats say so. Music that far off could otherwise be patched together from bits that happen to fit.
+- **Moving the singer** (`src/shared/carry.ts`). Where the pace differs, whole swings of the voice are left out or repeated, so the pitch stays.
+  Between two passages it leaps in a pause. What the new music leaves out is not sung.
+- **Checks** (`quality.ts`): same parts, same tempo, whether the singer fits the harmonies, and whether nobody sings in the file. What differs
+  is a warning with its times, because ACE Music promises no more. Less than half of the recording is a failure, and so is a pace more than 15 % off,
+  at which the stretched singer does not sound natural.
+- **Which version is used.** `closest()` weighs parts, tempo and key. `goOnWith()` chooses again after each comparison, and `nextStep()` waits while another
+  file is still being compared, also for a song that runs on its own. An approved version stays until the user picks another. If a file cannot be
+  used, the song goes back to the closest of the others.
+- **After that** it is a version like any other: its `voice` is the singer as moved, so the same timer puts words and markers on the clock of the
+  new music. `settings.videoSound` says whether the video plays the mix or the music alone.
+- Files can be added from the moment the recording is analyzed. They wait until it is split.
+
+## Words from the singing
+
+`src/shared/dictate.ts` writes down what a singer sings, in the same child process: Whisper large-v3-turbo in 4 bits, up to 2.4 GB. It reads
+half a minute at a time, cut in pauses, in one or two languages for each song, and takes smaller pieces where it was not sure. Then the word
+timer listens to the same singer. Phrases it cannot find were made up by the model and are left out, and pauses, held words and capitals show where
+lines end. Measured on four covers that ACE Music had sung, against their own words: 99 and 91 % right in English, 72 and 69 % where English and
+Tagalog are mixed, in one to three minutes on four cores. So the words are always a draft, `source: 'heard'`, until a person has read them.
+What a person, Claude or a file brings is never replaced by it. ACE Music reads the words of every upload too, and Claude can bring those over.
+They come with remarks on the music in brackets, which `withoutRemarks()` leaves out, because a marker in the video is made of every such line.
+
 ## Lyric synchronization
 
 With a singer, `src/shared/align.ts` times the words on the separated voice: a recognizer says which letter is heard in each fiftieth of a
 second, and the best path through the written words gives every word its place. Lines that this version does not sing are left out and
-named. Parts without singing become markers (`cue`), called as in the lyrics or by where they stand. When only the music was split off
-elsewhere, `singerOf()` in `take.ts` makes the voice: whatever the song has more than its music, frequency by frequency.
+named. Ten seconds or more without singing become a marker (`cue`), called as in the lyrics or by where it stands. When only the music
+was split off elsewhere, `singerOf()` in `take.ts` makes the voice: whatever the song has more than its music, frequency by frequency.
 
-An instrumental that came without a singer has no voice to align to. For those, the engine (`src/shared/sync.ts`) works in two steps:
+An instrumental that came without a singer has no voice to align to. If its recording has been split and the same passages are found in both,
+the words are timed on the recording's singer, moved along that way (`timeAlong` in `services/voice.ts`). Otherwise the engine
+(`src/shared/sync.ts`) works in two steps:
 
 1. Time the lyrics on the **source**: from LRC timestamps if supplied, else from the vocal-melody
    MIDI of ACE `score_transcribe` if the detailed analysis was bought, else from estimated vocal activity.
@@ -96,7 +150,8 @@ tap-to-time, drag, split, merge, shift and stretch for the rest.
 
 See `src/server/migrations/001_init.sql`. Everything hangs off `users`; every query is scoped by `user_id`.
 Covers are append-only versions; approving one never changes another. Sync data belongs to a *cover*,
-not to a project, because each version has its own timing. Editable documents carry a `version`
+not to a project, because each version has its own timing. The two halves of a recording (`parts`) belong to its file, so a new recording
+never meets the old singer. Editable documents carry a `version`
 number, and a stale save from a second device is refused with 409 instead of overwriting.
 
 ## External services
@@ -118,8 +173,10 @@ number, and a stale save from a second device is refused with 409 instead of ove
 - **Automatic sync is an estimate** when a version came without its singer and no timestamps are supplied. Expect to touch it up.
 - **How clean the instrumental sounds** cannot be proven by a program. The studio counts words that can still be heard, takes a split from elsewhere, and asks a person to listen.
 - **The cover is another performance.** ACE Music follows the score of the recording, so length and melody stay close, but it promises neither the same length nor the same voice.
+- **Re-producing finds its way by beats and chords.** A song that repeats the same few bars all the time looks the same in many places, so a missing repeat can go unnoticed. Another song at exactly the same tempo can come close to the limit; then the check of the harmonies fails. The singer is not moved to another key.
+- **Words written down by a model** can be wrong, above all with mixed languages, screams and whispers. Nothing goes into a video before a person has read them.
 - **YouTube** keeps uploads from unaudited API projects private. **Meta** needs app review for page publishing.
-- **Rights.** A new arrangement does not clear the composition. Rights are recorded per project and again at publishing.
+- **Rights.** A new arrangement does not clear the composition. With the original singer in it, the result also needs the rights to that recording. Rights are recorded per project and again at publishing.
 
 ## Assistant
 
@@ -177,7 +234,8 @@ Claude agents and a stand-in ACE Music; it needs the `claude` command and uses y
 | PostgreSQL | IndexedDB (`store.ts`), shared by all tabs |
 | `nextStep()` and the worker | The same `nextStep()` (`rules.ts`) and one worker for all tabs, held by a browser lock (`jobs.ts`). If its tab closes, another one takes over |
 | FFmpeg | Mediabunny and WebCodecs in two web workers (`analysis.worker.ts`, `video.worker.ts`). Of a video given as the recording, `src/shared/unwrap.ts` copies the sound out, without decoding the picture. Newer phones store spatial sound as a second track that other programs cannot read, so both versions take the track that they can |
-| The model that takes the singer out | None. The user adds the files of ACE Music's own split, which `studio.ts` sorts and checks with `take.ts` |
+| The model that takes the singer out | None. The user adds the files of ACE Music's own split, which `studio.ts` sorts and checks with `take.ts`. So songs cannot be re-produced here, and the pages do not offer it (`platform.local`) |
+| The model that writes the words down | None. They come with the cover, or the user puts them in |
 | The model that hears the words | A smaller one (wav2vec2, 95 MB) in `timer.worker.ts`. Claude does not serve model files as part of a page, so the user downloads it and adds it, once on each device. Its size and checksum are checked. Without it, times are estimated by `sync.ts` |
 | Claude API for arrangements | `claude.sample`, which uses the reader's own plan and asks them first. Without it: the same rule-based arranger |
 | S3 and backups | Files stay in the browser. `backup.ts` writes and reads a ZIP with everything |

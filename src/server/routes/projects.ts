@@ -20,7 +20,7 @@ import { discard, dropAssets, enqueue, enqueueFit, enqueueSplit } from '../jobs/
 import { aceAccount } from '../services/ace.ts';
 import { lookUp } from '../services/discovery.ts';
 import { DesignSchema, LinesSchema, RightsSchema, SettingsSchema, SongEdit } from '../../shared/schema.ts';
-import { parseLyrics, timingProblems, toLrc, toSrt } from '../../shared/lyrics.ts';
+import { parseLyrics, timingProblems, toLrc, toSrt, withoutRemarks } from '../../shared/lyrics.ts';
 import { frameSize, fullDesign, onlyWith, TEMPLATES } from '../../shared/design.ts';
 import { songName } from '../../shared/names.ts';
 import { STATUSES } from '../../shared/types.ts';
@@ -227,10 +227,10 @@ export function projectRoutes(app: FastifyInstance) {
     const bump = old && old.body === b.body ? 0 : 1, ok = await one(`INSERT INTO lyrics (project_id,body,source,rights_note,reviewed) VALUES ($1,$2,$3,$4,true) ON CONFLICT (project_id) DO UPDATE SET body=$2, source=$3, rights_note=$4, reviewed=true, version=lyrics.version+$6, updated_at=now() WHERE lyrics.version=$5 RETURNING version`, [p.id, b.body, b.source, b.rightsNote || null, b.version, bump]);
     if (!ok) throw new UserError('These lyrics were changed on another device. Reload to see the newer text.', 409, 'conflict'); await wordsGiven(p.id); await audit(r.user.id, 'lyrics.saved', p.id, { source: b.source }); await advance(p.id, { clear: true }); return { version: ok.version };
   });
-  /** Words from Claude: what the user dictated, or what Claude wrote for them. The user still has to read and confirm them. */
+  /** Words from Claude: what the user dictated, what Claude wrote for them, or what ACE Music read from the user's upload. The user still has to read and confirm them. */
   app.post('/api/projects/:id/lyrics/draft', async (r) => {
-    const p = await mine(r), b = z.object({ body: z.string().trim().min(1, 'The lyrics are empty.').max(20_000), replace: z.boolean().default(false) }).parse(r.body); if (!parseLyrics(b.body).length) throw new UserError('There are no sung lines in that text.');
-    const ok = await one(`INSERT INTO lyrics (project_id,body,source,reviewed) VALUES ($1,$2,'claude',false) ON CONFLICT (project_id) DO UPDATE SET body=$2, source='claude', rights_note=NULL, reviewed=false, version=lyrics.version+1, updated_at=now() WHERE $3 OR NOT lyrics.reviewed RETURNING version`, [p.id, b.body, b.replace]);
+    const p = await mine(r), b = z.object({ body: z.string().trim().min(1, 'The lyrics are empty.').max(20_000), replace: z.boolean().default(false) }).parse(r.body), body = withoutRemarks(b.body); if (!parseLyrics(body).length) throw new UserError('There are no sung lines in that text.');
+    const ok = await one(`INSERT INTO lyrics (project_id,body,source,reviewed) VALUES ($1,$2,'claude',false) ON CONFLICT (project_id) DO UPDATE SET body=$2, source='claude', rights_note=NULL, reviewed=false, version=lyrics.version+1, updated_at=now() WHERE $3 OR NOT lyrics.reviewed RETURNING version`, [p.id, body, b.replace]);
     if (!ok) throw new UserError('This song has words that the user has checked already. Replace them only if the user asked for that.', 409, 'reviewed'); await wordsGiven(p.id); await audit(r.user.id, 'lyrics.drafted', p.id); await advance(p.id, { clear: true }); return { version: ok.version };
   });
   /** The studio listens for the words once more, after it could not write them down. */

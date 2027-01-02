@@ -1,12 +1,13 @@
 import { one, q, tx, insert, update, type Row, type Tx } from '../db.ts';
 import { emit, notify, UserError } from '../util.ts';
-import { NEEDS_YOU, type Status } from '../../shared/types.ts';
+import { NEEDS_YOU, type Qc, type Status } from '../../shared/types.ts';
 import { defaultDesign, fullDesign, type Design } from '../../shared/design.ts';
 import { aceCaption } from '../../shared/style.ts';
 import { timingProblems } from '../../shared/lyrics.ts';
 import { aceAccount } from '../services/ace.ts';
 import { discard, enqueue, enqueueFit, enqueueSplit, NEEDED, PIPELINE } from './queue.ts';
 import { nextStep, type Snapshot } from '../../shared/next-step.ts';
+import { closest } from '../../shared/quality.ts';
 
 export interface ProjectSettings { workflow?: 'arrange' | 'reproduce'; preference?: string; instruction?: string; melodyRole?: 'guide' | 'lead' | 'space'; referenceMode?: 'score' | 'audio'; lossless?: 'flac' | 'wav' | null; wantsVideo?: boolean; videoSound?: 'singer' | 'music'; detailed?: boolean; sourceUrl?: string; sourceNote?: string; outputFolder?: string; skipIdentify?: boolean }
 
@@ -175,8 +176,13 @@ export async function startVideo(p: Row, kind: 'full' | 'preview'): Promise<stri
 }
 /** The same for many songs: one that is not ready is left out. */
 export const tryVideo = (p: Row) => startVideo(p, 'full').then(() => true, (e) => { if (e instanceof UserError) return false; throw e; });
-/** A version cannot be used. The song goes on with another one, if there is one. */
-export const goOnWithAnother = (projectId: string, coverId: string, c?: Tx) => q(`UPDATE projects SET cover_id=x.id FROM (SELECT id FROM covers WHERE project_id=$1 AND status<>'failed' ORDER BY status='ready' DESC, version_no LIMIT 1) x WHERE projects.id=$1 AND projects.cover_id=$2`, [projectId, coverId], c);
+/** A version cannot be used. The song goes on with another one, if there is one. Of music that was made again from its recording, that is the one that comes closest to it. */
+export async function goOnWithAnother(projectId: string, coverId: string, c?: Tx) {
+  const p = await one('SELECT settings, source_asset_id FROM projects WHERE id=$1 AND cover_id=$2', [projectId, coverId], c); if (!p) return;
+  const left = await q(`SELECT id, status, qc, source_asset_id FROM covers WHERE project_id=$1 AND status<>'failed' ORDER BY status='ready' DESC, version_no`, [projectId], c);
+  const next = (isReproduced(p) && closest(left.filter((v) => v.status === 'ready' && v.qc?.fit && v.source_asset_id === p.source_asset_id) as (Row & { qc: Qc })[])) || left[0];
+  if (next) await q('UPDATE projects SET cover_id=$3 WHERE id=$1 AND cover_id=$2', [projectId, coverId, next.id], c);
+}
 /** Called when a pipeline job has failed for good. */
 export async function onJobFailed(job: Row, error: string) {
   if (job.payload.coverId) {

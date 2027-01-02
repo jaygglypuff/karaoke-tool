@@ -13,7 +13,7 @@ export interface Apart { /** The same take without the singer, lossless and as M
 /** The same from the files of another program. `song` is both together, if the song itself was not there. */
 export type Laid = Omit<Apart, 'voice'> & { voice: string | null; song: string | null };
 
-/** A recording in two: its music, 16 bit, as ACE Music gets it, and its singer, 24 bit. Equally long, and equally loud to each other as they were. */
+/** A recording in two: its music, 16 bit, to compare the new music with, and its singer, 24 bit, who is mixed once more. Equally long, and equally loud to each other as they were. */
 export interface Halves { music: string; voice: string; duration: number }
 /** New music with the original singer on top, lossless and as MP3. All exactly as long as the new music, which is not touched. */
 export interface Remade { mixed: string; sung: string; /** The singer alone, as the timer needs it. */ voice: string; /** The music as an MP3, if it came as something else. */ mp3?: string; duration: number; /** Seconds of words that are heard in the new music. */ words: number; fit: Fitting }

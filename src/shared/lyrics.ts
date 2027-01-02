@@ -56,6 +56,11 @@ export function sungWords(text: string): string {
   }
   return out.join('\n').trim();
 }
+/** Words as Claude hands them over, some of them as ACE Music read them from a recording. Its remarks on how the music goes, "[tight drum fill]" or the second half of "[Verse 1: breathy vocal]", begin with a small letter and are left out. Everything that somebody has named stays as it is. */
+export const withoutRemarks = (text: string): string => text.replace(/\r\n?/g, '\n').split('\n').flatMap((line) => {
+  const small = /^\p{Ll}/u, left = line.replace(/\[([^\]]+)\]/g, (all, inner: string) => { const [, name, more] = inner.match(/^([^:|–—]*)[:|–—]?\s*(.*)$/)!; return isSung.test(name.trim()) || soundsLikeBreak(name) ? (small.test(more) ? `[${name.trim()}]` : all) : small.test(inner) && !/^\p{Ll}+:/u.test(inner) ? '' : all; }); // "[offset: 200]" is no remark
+  return left === line ? [line] : left.trim() ? [left.replace(/\s+/g, ' ').trim()] : [];
+}).join('\n');
 /** Puts the names of the parts between lines that came without them. `line` is the first sung line of a part, counted from 1. */
 export function withParts(text: string, parts: { name: string; line: number }[]): string {
   const lines = text.split('\n').map((l) => l.trim()).filter(Boolean); if (lines.some((l) => /^\[[^\]]+\]$/.test(l))) return text.trim();

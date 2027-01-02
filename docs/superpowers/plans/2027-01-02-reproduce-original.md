@@ -262,7 +262,7 @@ Method, checked on five covers that Idea and Custom made of two songs, and on tw
 - The song waits for the new music (`awaiting_instrumental`) as soon as it has been measured. `separate` runs beside it and holds nothing up. Files may come before it is done; then the version waits for it.
 - If the split fails, the song says why, with "Try again".
 - `GET /api/projects/:id/song.mp3`: an MP3 is handed out as it is, anything else is converted on the way. Never larger than 320 kbit/s.
-- Of the versions made from the same recording, the closest one is used until one is approved. It is marked as such.
+- Of the versions made from the same recording, the closest one is used until one is approved. It is marked as such. Until every file that was added has been compared, the song waits, also in the mode that runs on its own.
 - The whole song handed back in is refused: "This is your own recording again."
 
 - [ ] **Step 1:** Failing tests for each line. **Step 2:** implement, run, commit.

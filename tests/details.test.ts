@@ -48,6 +48,10 @@ test('words that Claude filled in are used once the user has read them', async (
   const id = await add({ title: 'Dictated', artist: 'Test Artist' }); await c.post(`/api/projects/${id}/lyrics/draft`, { body: 'One line\nAnd one more' }); const { lyrics } = await c.project(id); expect(lyrics).toMatchObject({ source: 'claude', reviewed: false });
   await c.put(`/api/projects/${id}/lyrics`, { body: lyrics.body, source: 'claude', rightsConfirmed: true, version: lyrics.version }); expect((await c.project(id)).lyrics).toMatchObject({ source: 'claude', reviewed: true, version: lyrics.version });
 });
+test('words that Claude brings from ACE Music come without its remarks on the music', async () => {
+  const id = await add({ title: 'Read Elsewhere', artist: 'Test Artist' }), draft = (body: string) => c.post(`/api/projects/${id}/lyrics/draft`, { body }); await draft('[Intro]\n[warm organ pad enters]\n[Verse 1: male]\nOne line [bright piano fill]\nAnd one more'); expect((await c.project(id)).lyrics.body).toBe('[Intro]\n[Verse 1]\nOne line\nAnd one more');
+  await expect(draft('[Intro]\n[warm organ pad enters]')).rejects.toThrow(/no sung lines/);
+});
 
 describe('looking a song up', () => {
   test('what is missing is filled in once, without holding the song up, and what the user wrote stays', async () => {

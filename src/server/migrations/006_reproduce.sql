@@ -1,4 +1,4 @@
--- A song can be re-produced: its music, without the singer, goes through ACE Music's Cover, and its own singer is laid on top of what comes back.
+-- A song can be re-produced: all of it goes through ACE Music's Idea, which plays it again without a singer, and its own singer is moved onto what comes back.
 -- The recording without its singer, and the singer alone. Added together they are the recording.
 CREATE TABLE parts (
   source_asset_id uuid PRIMARY KEY REFERENCES assets ON DELETE CASCADE,

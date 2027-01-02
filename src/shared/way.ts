@@ -86,20 +86,20 @@ function through(speaks: Float32Array[], per: number, most: number, give: number
 /** Seconds that follow each other without a leap. */
 function runs(at: ArrayLike<number>, per: number, most: number): [from: number, to: number][] { const out: [number, number][] = []; for (let w = 0; w < at.length; w++) { if (at[w] < 0) continue; const l = out.at(-1); if (l && l[1] === w - 1 && Math.abs(at[w] - at[w - 1] - per) <= most) l[1] = w; else out.push([w, w]); } return out; }
 
-/** `each` is how many seconds the new music takes for one of the recording. It may be this much faster or slower. */
-const QUICK = 0.86, SLOW = 1.16;
+/** `each` is how many seconds the new music takes for one of the recording. It is mostly this near to 1, and never further from it than the second pair. */
+const QUICK = 0.86, SLOW = 1.16, QUICKEST = 0.7, SLOWEST = 1.45;
 /** How music repeats itself: after how many frames the same beats and notes come back, whatever the order of its parts. */
 function itself(h: Float32Array[], most: number): Float64Array {
   let n = 1; while (n < h[0].length + most) n *= 2; const run = fft(n), out = new Float64Array(most + 1);
   for (const kind of [h.slice(0, BEATS), h.slice(BEATS)]) { const p = new Float64Array(n), q = new Float64Array(n); for (const x of kind) { const re = new Float64Array(n), im = new Float64Array(n); re.set(x); run(re, im); for (let k = 0; k < n; k++) p[k] += re[k] ** 2 + im[k] ** 2; } run(p, q); const all = p[0] || 1; for (let l = 0; l <= most; l++) out[l] += p[l] / all; }
   return out;
 }
-/** What `each` may be, the likeliest first. It is `clear` if nothing else comes near. */
-function pacesOf(a: Float32Array[], b: Float32Array[]): { each: number[]; clear: boolean } {
-  const from = FPS / 4, to = 10 * FPS, x = itself(a, to), y = itself(b, Math.ceil(to * SLOW) + 1), like = (each: number) => { let sx = 0, sy = 0, xx = 0, yy = 0, xy = 0; const n = to - from + 1; for (let l = from; l <= to; l++) { const p = l * each, q = Math.floor(p), u = x[l], v = y[q] + (y[q + 1] - y[q]) * (p - q); sx += u; sy += v; xx += u * u; yy += v * v; xy += u * v; } return (xy - (sx * sy) / n) / Math.sqrt((xx - sx ** 2 / n) * (yy - sy ** 2 / n) || 1); };
-  const all: { each: number; v: number }[] = []; for (let each = QUICK; each <= SLOW; each += 0.0005) all.push({ each, v: like(each) });
-  const top: typeof all = []; for (const p of all.filter((p, i) => p.v > 0.2 && p.v >= (all[i - 1]?.v ?? 1) && p.v > (all[i + 1]?.v ?? 1)).sort((p, q) => q.v - p.v)) if (top.every((t) => Math.abs(t.each - p.each) > 0.01)) top.push(p);
-  return { each: top.slice(0, 2).map((p) => p.each), clear: top.length > 0 && top[0].v > 0.5 && top[0].v > 2 * (top[1]?.v ?? 0) };
+/** What `each` may be, the likeliest first. It is `clear` if nothing else comes near. `far` is set if something beyond the usual is likelier than all of them. */
+function pacesOf(a: Float32Array[], b: Float32Array[]): { each: number[]; clear: boolean; far?: number } {
+  const from = FPS / 4, to = 10 * FPS, x = itself(a, to), y = itself(b, Math.ceil(to * SLOWEST) + 1), like = (each: number) => { let sx = 0, sy = 0, xx = 0, yy = 0, xy = 0; const n = to - from + 1; for (let l = from; l <= to; l++) { const p = l * each, q = Math.floor(p), u = x[l], v = y[q] + (y[q + 1] - y[q]) * (p - q); sx += u; sy += v; xx += u * u; yy += v * v; xy += u * v; } return (xy - (sx * sy) / n) / Math.sqrt((xx - sx ** 2 / n) * (yy - sy ** 2 / n) || 1); };
+  const all: { each: number; v: number }[] = []; for (let each = QUICKEST; each <= SLOWEST; each += 0.0005) all.push({ each, v: like(each) });
+  const peaks = all.filter((p, i) => p.v > 0.2 && p.v >= (all[i - 1]?.v ?? 1) && p.v > (all[i + 1]?.v ?? 1)).sort((p, q) => q.v - p.v), usual = (p: { each: number }) => p.each > QUICK && p.each < SLOW, top: typeof all = []; for (const p of peaks.filter(usual)) if (top.every((t) => Math.abs(t.each - p.each) > 0.01)) top.push(p);
+  return { each: top.slice(0, 2).map((p) => p.each), clear: top.length > 0 && top[0].v > 0.5 && top[0].v > 2 * (top[1]?.v ?? 0), far: peaks[0] && !usual(peaks[0]) ? peaks[0].each : undefined };
 }
 /** By the chords alone, twice a second: `each`, if it is not `known`, and how many keys higher. `each` is measured along the longest stretch, `rough` is in hundredths. */
 function paceAndKey(a: Float64Array[], b: Float64Array[], seconds: number, length: number, known?: number): { each: number; rough: number; up: number } {
@@ -140,7 +140,8 @@ const faster = (x: Float32Array, each: number) => { const y = new Float32Array(M
 export function wayOf(recording: Float32Array, made: Float32Array): Way | null {
   if (Math.min(recording.length, made.length) < LEAST * WAY_RATE) return null; const seconds = Math.floor(recording.length / WAY_RATE) + 1, a = beginnings(recording), b = beginnings(made), ta = chords(tones(recording)), tb = chords(tones(made));
   const search = (each: number, up: number) => { const y = b.map((x) => faster(x, each)), starts = byBeginnings(a, y, seconds, up), chord = byChords(ta, tb, seconds, TONES, Math.ceil((y[0].length * TONES) / FPS), each, up); return { ...through(starts.map((z, w) => join(z, chord[w])), FPS, MOST, GIVE), starts, each, up }; };
-  const beat = pacesOf(a, b), g = paceAndKey(ta, tb, seconds, made.length / WAY_RATE, beat.clear ? beat.each[0] : undefined), tries = beat.clear ? [[beat.each[0], g.up]] : [...beat.each.map((each) => [each, g.up]), [g.each, g.up], [g.rough, g.up], [1, g.up], [1, 0]]; // chords that repeat can hide a cut and look like another pace. Most music keeps its own
+  const beat = pacesOf(a, b), known = (each?: number) => paceAndKey(ta, tb, seconds, made.length / WAY_RATE, each), g = known(beat.clear ? beat.each[0] : undefined), tries = beat.clear ? [[beat.each[0], g.up]] : [...beat.each.map((each) => [each, g.up]), [g.each, g.up], [g.rough, g.up], [1, g.up], [1, 0]]; // chords that repeat can hide a cut and look like another pace. Most music keeps its own
+  if (beat.far) tries.push([beat.far, known(beat.far).up]); // music at another pace can still be patched together from bits that happen to fit, so the right pace has to be among them
   const best = tries.filter(([each, up], i) => !tries.slice(0, i).some(([e, u]) => u === up && Math.abs(e - each) < 0.002)).map(([each, up]) => search(each, up)).reduce((x, y) => (y.score > x.score ? y : x));
   const passages = runs(best.at, FPS, 2 * MOST).filter(([from, to]) => to - from >= SHORTEST).map((r) => exactly(best, r)); if (best.score < SAME || !passages.length) return null;
   let t = 0, m = 0; for (const p of passages) { t += p.to - p.from; m += p.at.at(-1)! - p.at[0]; } return { passages, pace: t / m, up: best.up, score: best.score };
@@ -157,6 +158,11 @@ function exactly({ at, starts, each }: { at: Int32Array; starts: Float32Array[];
 
 /** Where a second of the recording is in the new music. Beyond the ends of the passage it goes on at the same pace. */
 export function placeIn({ from, at }: Passage, t: number): number { const i = Math.max(0, Math.min(at.length - 2, Math.floor(t - from))); return at[i] + (at[i + 1] - at[i]) * (t - from - i); }
+/** The way through a passage in straight pieces, none of them more than a twentieth of a second beside it: from, to, and the same two in the new music. People who play do not keep their tempo to the hundredth. */
+export function piecesOf({ from, at }: Passage): [from: number, to: number, there: number, until: number][] {
+  const cut = (i: number, j: number): number[] => { let far = 0.05, k = 0; for (let m = i + 1; m < j; m++) { const d = Math.abs(at[m] - at[i] - ((at[j] - at[i]) * (m - i)) / (j - i)); if (d > far) { far = d; k = m; } } return k ? [...cut(i, k), ...cut(k, j)] : [i]; }, ends = [...cut(0, at.length - 1), at.length - 1];
+  return ends.slice(1).map((j, m) => [from + ends[m], from + j, at[ends[m]], at[j]]);
+}
 /** And back. */
 export function timeAt({ from, at }: Passage, place: number): number { let i = 0, j = at.length - 2; while (i < j) { const m = (i + j + 1) >> 1; if (at[m] <= place) i = m; else j = m - 1; } return from + i + (place - at[i]) / (at[i + 1] - at[i]); }
 /** What the new music leaves out, in seconds of the recording, and what it has more, in seconds of its own. Both are as long as given here. */

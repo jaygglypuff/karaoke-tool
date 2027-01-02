@@ -1,6 +1,6 @@
 /** Names for the parts without singing: read from the lyrics, found in long breaks, drawn, exported, and kept when the words are timed again. */
 import { describe, expect, test } from 'vitest';
-import { addLine, addMarker, keepCues, placeCues, readLyrics, parseLyrics, retime, shift, soundsLikeBreak, spreadWords, tapLine, timingProblems, toLrc, toSrt, sungWords, withParts } from '../src/shared/lyrics.ts';
+import { addLine, addMarker, keepCues, placeCues, readLyrics, parseLyrics, retime, shift, soundsLikeBreak, spreadWords, tapLine, timingProblems, toLrc, toSrt, sungWords, withoutRemarks, withParts } from '../src/shared/lyrics.ts';
 import { paginate } from '../src/shared/karaoke.ts';
 import { timeOnVoice } from '../src/shared/align.ts';
 import { readId3 } from '../src/shared/id3.ts';
@@ -99,6 +99,11 @@ describe('from the singer to the timing of a whole song', () => {
 describe('words that come with the music', () => {
   test('stage directions and odd tags go, plain section tags stay', () => {
     expect(sungWords('[Verse 1: female]\nOne [whispered] two\n[Applause]\n[Guitar Solo]\n(ooh)\n[Chorus]\n[00:10.00]Three\n\n\n[end]')).toBe('[Verse 1]\nOne two\n\n[Guitar Solo]\n(ooh)\n\n[Chorus]\nThree');
+  });
+  test('what ACE Music remarks on a recording is left out of its words, and what somebody has named stays', () => {
+    const read = "[Intro]\n[bright synthesizer lead over slow drums, bass: warm]\n[Verse 1: breathy, close-mic'd female vocal]\n[steady drum groove enters]\nOne two [bright piano fill] three\n[Instrumental Break: surf-rock guitar and strings]\n[slow, heavy drum fill]\n[Chorus: male]\nFour (ooh)\n[Outro: female]\n[music slowly fades out]";
+    expect(withoutRemarks(read)).toBe('[Intro]\n[Verse 1]\nOne two three\n[Instrumental Break]\n[Chorus]\nFour (ooh)\n[Outro]'); expect(readLyrics(withoutRemarks(read)).cues.map((c) => c.text)).toEqual(['Intro', 'Instrumental Break', 'Outro']);
+    const mine = '[offset: +200]\n[verse 1]\n[00:01.50]One line\n\n[Solo: Anna]\n[Dance part]\n[interlude]\n[Chorus - everybody]\nAnd [Anna] one more'; expect(withoutRemarks(mine)).toBe(mine);
   });
   test('the names of the parts go between the lines', () => {
     expect(withParts('One\nTwo\nThree', [{ name: 'Verse 1', line: 1 }, { name: 'Interlude', line: 3 }, { name: 'Chorus', line: 3 }, { name: 'Outro', line: 4 }])).toBe('[Verse 1]\nOne\nTwo\n\n[Interlude]\n\n[Chorus]\nThree\n\n[Outro]'); expect(withParts('One\nTwo', [])).toBe('One\nTwo'); expect(withParts('[Verse 1]\nOne', [{ name: 'Chorus', line: 1 }])).toBe('[Verse 1]\nOne'); // tags that are there already win
