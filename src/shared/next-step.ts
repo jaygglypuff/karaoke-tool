@@ -19,11 +19,16 @@ export interface Snapshot {
   reproduce?: boolean;
   /** Its recording has been split into music and singer. */
   parts?: boolean;
+  /** Words that nobody gives are written down from the singing. `why`: that was tried, and could not be done. Absent in a studio that cannot do it. */
+  words?: { why: string | null };
+  /** The words are those that the studio wrote down. */
+  heard?: boolean;
 }
 export interface Step { status: Status; enqueue?: string; note?: string; approve?: boolean }
 const RUNNING: Record<string, Status> = { identify: 'researching', fetch_source: 'researching', analyze: 'analyzing', detail: 'analyzing', arrange: 'analyzing', fit: 'generating', cover: 'generating', split: 'generating', sync: 'synchronizing', render: 'rendering' };
 
 export function nextStep(s: Snapshot): Step {
+  const write = s.wantsVideo && !s.lyrics && s.words && !s.words.why && { enqueue: 'words' }; // beside whatever the song waits for, so that the words are there when it needs them
   if (s.cancelled) return { status: 'cancelled' };
   if (s.paused) return { status: 'paused' };
   if (s.liveJob) return { status: RUNNING[s.liveJob] ?? 'waiting' };
@@ -36,7 +41,7 @@ export function nextStep(s: Snapshot): Step {
   if (!s.rights) return { status: 'awaiting_source', note: 'Confirm your rights to this recording and composition.' };
   if (!s.analyzed) return { status: 'analyzing', enqueue: 'analyze' };
   if (s.detailWanted && s.api) return { status: 'analyzing', enqueue: 'detail' };
-  if (s.reproduce && (!s.cover || s.cover.status === 'failed')) return { status: 'awaiting_instrumental', note: s.problem ?? 'Take your song to ACE Music: the steps are on the Cover tab.', ...(!s.parts && { enqueue: 'separate' }) }; // its singer is taken out meanwhile
+  if (s.reproduce && (!s.cover || s.cover.status === 'failed')) return { status: 'awaiting_instrumental', note: s.problem ?? 'Take your song to ACE Music: the steps are on the Cover tab.', ...(s.parts ? write : { enqueue: 'separate' }) }; // its singer is taken out meanwhile
   if (s.cover?.status === 'fitting') return s.parts ? { status: 'generating', enqueue: 'fit' } : { status: 'generating', enqueue: 'separate', note: 'The new music is here. It goes on when the singer has been taken out of your recording.' };
   if (!s.prompt && !s.reproduce) return { status: 'analyzing', enqueue: 'arrange' };
   if (!s.api && (!s.cover || s.cover.status === 'failed')) return s.making ? { status: 'generating', note: 'Claude is making this cover with ACE Music.' } : { status: 'awaiting_cover', note: s.problem ?? 'Ready for Claude to make the cover.' };
@@ -46,12 +51,12 @@ export function nextStep(s: Snapshot): Step {
   if (s.cover.status === 'failed') return { status: 'failed', note: s.cover.error ?? 'The last cover could not be generated.' };
   if (!s.cover.approved) {
     if (s.auto && s.cover.qc !== 'fail') return { status: 'generating', approve: true };
-    return { status: 'awaiting_review', note: s.cover.qc === 'fail' ? 'Quality checks found a problem. Listen before you decide.' : 'Listen to the whole track, then approve it or try again.' };
+    return { status: 'awaiting_review', note: s.cover.qc === 'fail' ? 'Quality checks found a problem. Listen before you decide.' : 'Listen to the whole track, then approve it or try again.', ...write };
   }
   if (!s.wantsVideo) return { status: 'completed' };
-  if (!s.lyrics) return { status: 'awaiting_lyrics', note: 'Paste or upload lyrics you are allowed to use.' };
+  if (!s.lyrics) return write ? { status: 'synchronizing', note: 'The studio is writing down the words that it hears. You read them next.', ...write } : { status: 'awaiting_lyrics', note: `${s.words?.why ? `${s.words.why} ` : ''}Paste or upload lyrics you are allowed to use.` };
   if (!s.synced || !s.syncCurrent) return { status: 'synchronizing', enqueue: 'sync' }; // before they are checked, so that they can be read while the song plays
-  if (!s.lyricsReviewed) return { status: 'awaiting_lyrics', note: 'The words came with the song. Read them while it plays, then confirm that they are right.' };
+  if (!s.lyricsReviewed) return { status: 'awaiting_lyrics', note: s.heard ? 'The studio wrote the words down from the singing. Read them while it plays, correct what it misheard, then confirm that they are right.' : 'The words came with the song. Read them while it plays, then confirm that they are right.' };
   if (s.render === 'done') return { status: 'completed' };
   if (s.render === 'failed') return { status: 'failed', note: 'The video could not be rendered.' };
   return s.auto ? { status: 'rendering', enqueue: 'render' } : { status: 'ready_to_render', note: 'Check the timing and the design, then render the video.' };

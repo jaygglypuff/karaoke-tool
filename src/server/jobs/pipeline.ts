@@ -5,7 +5,7 @@ import { defaultDesign, fullDesign, type Design } from '../../shared/design.ts';
 import { aceCaption } from '../../shared/style.ts';
 import { timingProblems } from '../../shared/lyrics.ts';
 import { aceAccount } from '../services/ace.ts';
-import { discard, enqueue, enqueueFit, enqueueSplit, PIPELINE } from './queue.ts';
+import { discard, enqueue, enqueueFit, enqueueSplit, NEEDED, PIPELINE } from './queue.ts';
 import { nextStep, type Snapshot } from '../../shared/next-step.ts';
 
 export interface ProjectSettings { workflow?: 'arrange' | 'reproduce'; preference?: string; instruction?: string; melodyRole?: 'guide' | 'lead' | 'space'; referenceMode?: 'score' | 'audio'; lossless?: 'flac' | 'wav' | null; wantsVideo?: boolean; detailed?: boolean; sourceUrl?: string; sourceNote?: string; outputFolder?: string; skipIdentify?: boolean }
@@ -17,12 +17,15 @@ export const REPRODUCED = "This song is re-produced from its own recording. That
 /** Whether a recording has been split into its music and its singer. */
 export const isSplit = async (sourceId: string | null, c?: Tx) => !!(await one('SELECT 1 FROM parts WHERE source_asset_id=$1 AND music_asset_id IS NOT NULL AND voice_asset_id IS NOT NULL', [sourceId], c));
 
+/** Whom the studio listens to when it writes the words down: the singer that the version in use brought along, or the one of the recording. */
+const singerOf = (p: Row, cover?: Row): string | null => (cover?.origin !== 'reproduced' && cover?.voice_asset_id) || p.source_asset_id;
+
 async function snapshot(p: Row, c: Tx): Promise<Snapshot & { researched: boolean; coverRow?: Row }> {
   const s = (await one('SELECT * FROM songs WHERE id=$1', [p.song_id], c))!;
   const set = p.settings as ProjectSettings, reproduce = isReproduced(p);
   const an = p.source_asset_id ? await one('SELECT detailed IS NOT NULL AS detailed FROM analyses WHERE asset_id=$1', [p.source_asset_id], c) : undefined;
   const cover = p.cover_id ? await one('SELECT * FROM covers WHERE id=$1', [p.cover_id], c) : undefined;
-  const ly = await one('SELECT version, reviewed FROM lyrics WHERE project_id=$1', [p.id], c);
+  const ly = await one('SELECT version, reviewed, source FROM lyrics WHERE project_id=$1', [p.id], c), heard = ly ? undefined : await one(`SELECT status, error FROM jobs WHERE project_id=$1 AND type='words' AND payload->>'of'=$2 ORDER BY created_at DESC LIMIT 1`, [p.id, singerOf(p, cover)], c);
   const sync = cover ? await one('SELECT lyrics_version FROM syncs WHERE cover_id=$1', [cover.id], c) : undefined;
   const rn = cover ? await one(`SELECT status FROM renders WHERE cover_id=$1 AND kind='full' ORDER BY created_at DESC LIMIT 1`, [cover.id], c) : undefined;
   const jobs = (await q(`SELECT type,status,error,payload->>'coverId' AS cover FROM jobs WHERE project_id=$1 AND type=ANY($2) AND status IN ('queued','running','failed') ORDER BY created_at DESC LIMIT 20`, [p.id, PIPELINE], c)).filter((j) => !j.cover || !p.cover_id || j.cover === p.cover_id) // work on another version does not hold the song up
@@ -32,7 +35,7 @@ async function snapshot(p: Row, c: Tx): Promise<Snapshot & { researched: boolean
     paused: p.paused, cancelled: p.cancelled, auto: p.auto, api: !!(await aceAccount(p.user_id, c)), song: { confirmed: !!s.confirmed_at, candidates: s.candidates.length, searched: !!s.external.searched },
     source: !!p.source_asset_id, sourceUrl: !!set.sourceUrl, rights: !!p.rights, analyzed: !!an, detailWanted: !!set.detailed && !an?.detailed, prompt: !!p.prompt_id,
     cover: cover ? { status: cover.status, approved: !!cover.approved_at, qc: cover.qc?.verdict ?? null, error: cover.error } : null, making: !!p.making_until && +p.making_until > Date.now(), problem: cover?.status === 'failed' && cover.origin === 'reproduced' ? cover.error : (reproduce ? null : p.maker_note) ?? (cover?.status === 'failed' ? `The last cover could not be used: ${cover.error}` : null), wantsVideo: set.wantsVideo !== false,
-    lyrics: !!ly, lyricsReviewed: !!ly?.reviewed, synced: !!sync, syncCurrent: sync?.lyrics_version === ly?.version, render: !rn ? 'none' : rn.status === 'done' ? 'done' : rn.status === 'failed' ? 'failed' : rn.status === 'superseded' ? 'none' : 'active',
+    lyrics: !!ly, lyricsReviewed: !!ly?.reviewed, words: { why: heard?.status === 'failed' ? heard.error : null }, heard: ly?.source === 'heard', synced: !!sync, syncCurrent: sync?.lyrics_version === ly?.version, render: !rn ? 'none' : rn.status === 'done' ? 'done' : rn.status === 'failed' ? 'failed' : rn.status === 'superseded' ? 'none' : 'active',
     liveJob: live?.type ?? null, failedJob: failed ? { type: failed.type, error: failed.error } : null, coverRow: cover, researched: !!s.external.researched,
     reproduce, parts: await isSplit(p.source_asset_id, c),
   };
@@ -54,7 +57,7 @@ export async function advance(projectId: string, opts: { clear?: boolean } = {})
       if (step.enqueue) {
         let payload: object = {};
         if (step.enqueue === 'cover') { const cv = p.cover_id && s.cover?.status === 'queued' ? s.coverRow! : await newCover(p, p.prompt_id, c); p.cover_id = cv.id; payload = { coverId: cv.id }; }
-        if (step.enqueue === 'render') payload = { renderId: (await newRender(p, 'full', c)).id };
+        if (step.enqueue === 'render') payload = { renderId: (await newRender(p, 'full', c)).id }; if (step.enqueue === 'words') payload = { of: singerOf(p, s.coverRow) };
         if (step.enqueue === 'split') await enqueueSplit(p, p.cover_id, false, c); else if (step.enqueue === 'fit') await enqueueFit(p, p.cover_id, false, c); else await enqueue({ type: step.enqueue, userId: p.user_id, projectId, payload }, c);
       }
       const changed = p.status !== step.status;
@@ -136,6 +139,16 @@ const dropStems = async (cv: Row, c: Tx) => { const s = cv.import?.stems as Stem
 /** The words that came with a version, for a song that has none a person has checked. */
 export const fillWords = (cv: Row, c?: Tx) => q(`INSERT INTO lyrics (project_id,body,source,reviewed) SELECT $1::uuid,$2::text,'sung',false WHERE $2<>''
   ON CONFLICT (project_id) DO UPDATE SET body=$2, source='sung', rights_note=NULL, version=lyrics.version+1, updated_at=now() WHERE NOT lyrics.reviewed AND lyrics.body<>$2 AND EXISTS (SELECT 1 FROM projects WHERE id=$1 AND cover_id=$3)`, [cv.project_id, cv.words ?? '', cv.id], c);
+/** Writes the words down now, or tries that again. */
+export async function writeWords(p: Row) {
+  if (!p.source_asset_id || !p.rights) throw new UserError('Add a recording and confirm your rights first.');
+  await tx(async (c) => {
+    await lock(p.id, c); if (await one('SELECT 1 FROM lyrics WHERE project_id=$1', [p.id], c)) throw new UserError('This song has words already.', 409, 'known');
+    await enqueue({ type: 'words', userId: p.user_id, projectId: p.id, payload: { of: singerOf(p, await one('SELECT origin, voice_asset_id FROM covers WHERE id=$1', [p.cover_id], c)) } }, c);
+  }); await advance(p.id);
+}
+/** Somebody has given the words, so the studio need not write them down any more. */
+export const wordsGiven = (projectId: string) => q(`UPDATE jobs SET status='dismissed', finished_at=now() WHERE project_id=$1 AND type='words' AND status IN ('queued','running')`, [projectId]);
 /** A version that failed goes on from where it stopped: what was fetched is not fetched again. */
 export const restartCover = (cv: Row) => update('covers', cv.id, { status: cv.origin === 'reproduced' ? 'fitting' : cv.sung_asset_id || (cv.import?.stems && !cv.import.assetId && !cv.import.url) ? 'splitting' : 'queued', error: null });
 export async function approveCover(coverId: string, by: string, c?: Tx) {
@@ -179,7 +192,7 @@ export async function onJobFailed(job: Row, error: string) {
   }
   if (job.payload.renderId) await q(`UPDATE renders SET status='failed', error=$2 WHERE id=$1`, [job.payload.renderId, error]);
   if (job.payload.publicationId) await q(`UPDATE publications SET status='failed', error=$2 WHERE id=$1 AND remote_id IS NULL`, [job.payload.publicationId, error]);
-  if (job.project_id && !PIPELINE.includes(job.type) && job.type !== 'research') await notify(job.user_id, 'task_failed', `${{ cloud: 'Cloud copy', publish: 'Publishing', preview: 'Preview', describe: 'Lyrics transcription', vocal_check: 'Vocal check' }[job.type as string] ?? 'Task'} failed`, error, job.project_id);
+  if (job.project_id && !NEEDED.includes(job.type) && job.type !== 'research') await notify(job.user_id, 'task_failed', `${{ cloud: 'Cloud copy', publish: 'Publishing', preview: 'Preview', describe: 'Lyrics transcription', vocal_check: 'Vocal check' }[job.type as string] ?? 'Task'} failed`, error, job.project_id);
 }
 /** Failed work starts again from the stage that failed. Anything already finished is kept. */
 export async function retry(p: Row) {

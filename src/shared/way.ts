@@ -8,7 +8,7 @@ export const WAY_RATE = 8000;
 const FPS = 100, HOP = WAY_RATE / FPS, TONES = 4;
 /** A stretch of the recording, in whole seconds, and for each of them the second of the new music where the same is played. */
 export interface Passage { from: number; to: number; at: number[] }
-export interface Way { /** In the order of both. */ passages: Passage[]; /** 1.06 is 6 % faster than the recording. */ pace: number; /** How many keys higher, 0 to 11. */ up: number; /** How much speaks for it, for each second of the recording. The same music had 1.7 and more, other music up to 1.25. */ score: number }
+export interface Way { /** In the order of both. */ passages: Passage[]; /** 1.06 is 6 % faster than the recording. */ pace: number; /** How many keys higher, 0 to 11. */ up: number; /** How much speaks for it, for each second of the recording. The same music had 1.7 and more. Other music had 0.1 to 1.2, and up to 1.55 when it was brought to the same tempo: then the singer does not fit it, which `inTune` tells. */ score: number }
 export type Span = [from: number, to: number];
 const SAME = 1.5, SHORTEST = 4, LEAST = 10;
 

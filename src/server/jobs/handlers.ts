@@ -16,14 +16,14 @@ import { arrangeByRule, STYLES } from '../../shared/arrange.ts';
 import { aceAccount, download, ensureUpload, runAce, type Capability } from '../services/ace.ts';
 import { midiNotes, synchronize, type Note } from '../../shared/sync.ts';
 import { cleanRender, loadShow, renderVideo, thumbnail } from '../services/render.ts';
-import { layStems, remake, separate, takeApart, timeOnSinger } from '../services/voice.ts';
+import { layStems, remake, separate, takeApart, timeAlong, timeOnSinger, writeDown, type Options } from '../services/voice.ts';
 import { forgetParts, partsOf, turnAway } from '../services/reproduce.ts';
-import { wordsAt, wordsIn } from '../services/words.ts';
+import { allWordsIn, wordsAt, wordsIn } from '../services/words.ts';
 import { openDrive } from '../services/cloud.ts';
 import { uploadFacebook, uploadYouTube } from '../services/publish.ts';
 import { keepCues, parseLyrics } from '../../shared/lyrics.ts';
 import { fullDesign } from '../../shared/design.ts';
-import { fillWords, lock, type ProjectSettings, type Stems } from './pipeline.ts';
+import { fillWords, isSplit, lock, type ProjectSettings, type Stems } from './pipeline.ts';
 
 import type { Report } from '../../shared/types.ts';
 
@@ -176,15 +176,17 @@ export const handlers: Record<string, Handler> = {
   /** Splits the user's own recording into its music and its singer, who goes on top of what ACE Music makes of it. Files that came meanwhile have waited for this. */
   async separate(c) {
     const p = await load(c), src = await assetOf(p.source_asset_id); if (!src || (await partsOf(src.id))) return; // done before its worker stopped
-    const text = 'Taking the singer out of your recording'; await c.say(0, text);
+    await c.say(0, TAKING_OUT); await withTemp(async (dir) => { if (!(await splitRecording(p, src, dir, { signal: c.signal, onProgress: bySteps(c, TAKING_OUT) }))) throw new FatalError('No singer is heard in this recording, so there is nobody to put on top of new music. Add the recording with its singer, or make this song with a new arrangement.'); });
+  },
+  /** Words that nobody has given: as they stand in the file of the recording, or as they are heard from its singer or from the one of a version. */
+  async words(c) {
+    const p = await load(c), of = await assetOf(c.job.payload.of), mine = of?.id === p.source_asset_id, save = (body: string, source: string) => inTx(async (t) => {
+      await lock(p.id, t); await q(`INSERT INTO lyrics (project_id,body,source,reviewed) SELECT id,$2,$3,false FROM projects WHERE id=$1 AND (source_asset_id=$4 OR EXISTS (SELECT 1 FROM covers WHERE project_id=$1 AND voice_asset_id=$4)) ON CONFLICT DO NOTHING`, [p.id, body, source, of!.id], t); // not if somebody has given them, or the song got another recording meanwhile
+    }); if (!of || (await one('SELECT 1 FROM lyrics WHERE project_id=$1', [p.id]))) return;
     await withTemp(async (dir) => {
-      const r = await separate(await toLocal(src, dir), dir, { signal: c.signal, onProgress: bySteps(c, text) }), song = (await songOf(p)) as any; if (!r) throw new FatalError('No singer is heard in this recording, so there is nobody to put on top of new music. Add the recording with its singer, or make this song with a new arrangement.');
-      const save = async (kind: string, file: string, name: string) => { const a = await saveAsset({ userId: p.user_id, projectId: p.id, kind, file, filename: `${name}.flac`, mime: 'audio/flac', duration: r.duration }); await sketch(a, file); return a.id as string; }, music = await save('original_music', r.music, originalMusicName(song)), voice = await save('original_voice', r.voice, originalVoiceName(song));
-      const kept = await inTx(async (t) => {
-        await lock(p.id, t); const now = await one(`INSERT INTO parts (source_asset_id,project_id,music_asset_id,voice_asset_id) SELECT source_asset_id,id,$2,$3 FROM projects WHERE id=$1 AND source_asset_id=$4 ON CONFLICT (source_asset_id) DO UPDATE SET music_asset_id=$2, voice_asset_id=$3 RETURNING (SELECT cover_id FROM projects WHERE id=$1)`, [p.id, music, voice, src.id], t); if (!now) return null;
-        for (const v of await q(`SELECT id FROM covers WHERE project_id=$1 AND source_asset_id=$2 AND status='fitting' ORDER BY version_no`, [p.id, src.id], t)) await enqueueFit(p, v.id, v.id !== now.cover_id, t); return now;
-      });
-      if (!kept) await dropAssets('id=ANY($1)', [[music, voice]]); // the song has another recording by now
+      const text = 'Writing down the words', there = mine ? await allWordsIn(await toLocal(of, dir)) : ''; if (there) return save(there, 'file'); let voice: string | null = null, done = 0; const own = mine ? await partsOf(of.id) : null, by = (what: string, from: number, to: number): Options => { const say = bySteps(c, what); return { signal: c.signal, onProgress: (x) => say(from + (to - from) * x) }; };
+      if (!mine || own) voice = await toLocal(own?.voice ?? of, dir); else { await c.say(0, TAKING_OUT); voice = await splitRecording(p, of, dir, by(TAKING_OUT, 0, (done = 0.85))); } if (!voice) throw new FatalError('No singer is heard in your recording, so there are no words to write down.');
+      await c.say(done, text); const body = await writeDown(voice, by(text, done, 1)); if (!body) throw new FatalError('Somebody sings, but the words could not be made out.'); await save(body, 'heard');
     });
   },
   /** Compares the music that ACE Music made from a song with the song, and moves the song's own singer onto it. The file itself stays as it came. */
@@ -209,8 +211,8 @@ export const handlers: Record<string, Handler> = {
   },
 
   async sync(c) {
-    const p = await load(c), cv = (await one('SELECT * FROM covers WHERE id=$1', [p.cover_id]))!, ly = (await one('SELECT * FROM lyrics WHERE project_id=$1', [p.id]))!, alone = await assetOf(cv.voice_asset_id), voice = alone ?? (await assetOf(cv.sung_asset_id)), band = alone ? null : await assetOf(cv.lossless_asset_id ?? cv.mp3_asset_id), text = voice ? 'Timing the words on the singer' : 'Matching the lyrics to this version';
-    await c.say(0, text); const r = voice ? await withTemp(async (dir) => timeOnSinger(await toLocal(voice, dir), ly.body, cv.duration_sec, { music: band ? await toLocal(band, dir) : undefined, signal: c.signal, onProgress: bySteps(c, text) })) : { ...(await byHarmony(p, cv, ly)), unsung: [] };
+    const p = await load(c), cv = (await one('SELECT * FROM covers WHERE id=$1', [p.cover_id]))!, ly = (await one('SELECT * FROM lyrics WHERE project_id=$1', [p.id]))!, alone = await assetOf(cv.voice_asset_id), voice = alone ?? (await assetOf(cv.sung_asset_id)), band = alone ? null : await assetOf(cv.lossless_asset_id ?? cv.mp3_asset_id), own = voice ? null : await partsOf(cv.source_asset_id), song = own && (await assetOf(cv.source_asset_id)), text = voice ? 'Timing the words on the singer' : 'Matching the lyrics to this version', o = { signal: c.signal, onProgress: bySteps(c, text) };
+    await c.say(0, text); const r = (voice ? await withTemp(async (dir) => timeOnSinger(await toLocal(voice, dir), ly.body, cv.duration_sec, { music: band ? await toLocal(band, dir) : undefined, ...o })) : song && band ? await withTemp(async (dir) => timeAlong(await toLocal(own.voice, dir), { song: await toLocal(song, dir), made: await toLocal(band, dir) }, ly.body, cv.duration_sec, o)) : null) ?? { ...(await byHarmony(p, cv, ly)), unsung: [] };
     if (!r.lines.some((l) => !l.cue)) throw new FatalError('The lyrics have no sung lines.'); const before = await one('SELECT lines FROM syncs WHERE cover_id=$1', [cv.id]);
     await q(`INSERT INTO syncs (cover_id,project_id,lyrics_version,lines,method,confidence,unsung) VALUES ($1,$2,$3,$4,$5,$6,$7)
       ON CONFLICT (cover_id) DO UPDATE SET lyrics_version=$3, lines=$4, method=$5, confidence=$6, unsung=$7, version=syncs.version+1, updated_at=now()`, [cv.id, p.id, ly.version, JSON.stringify(keepCues(before?.lines ?? [], r.lines)), r.method, r.confidence, JSON.stringify(r.unsung)]);
@@ -291,6 +293,17 @@ async function render(c: Ctx, preview: boolean) {
   await usage(p.user_id, 'render_seconds', secs, 0, p.id); await cleanRender(rn.id);
 }
 
+const TAKING_OUT = 'Taking the singer out of your recording';
+/** Splits a recording into its music and its singer, and keeps both beside it. Versions that wait for that go on. Returns the file with the singer, or null if nobody sings. */
+async function splitRecording(p: Row, src: Row, dir: string, o: Options): Promise<string | null> {
+  const r = await separate(await toLocal(src, dir), dir, o), song = (await songOf(p)) as any; if (!r) return null;
+  const save = async (kind: string, file: string, name: string) => { const a = await saveAsset({ userId: p.user_id, projectId: p.id, kind, file, filename: `${name}.flac`, mime: 'audio/flac', duration: r.duration }); await sketch(a, file); return a.id as string; }, music = await save('original_music', r.music, originalMusicName(song)), voice = await save('original_voice', r.voice, originalVoiceName(song));
+  const kept = await inTx(async (t) => {
+    await lock(p.id, t); if (await isSplit(src.id, t)) return null; const now = await one(`INSERT INTO parts (source_asset_id,project_id,music_asset_id,voice_asset_id) SELECT source_asset_id,id,$2,$3 FROM projects WHERE id=$1 AND source_asset_id=$4 ON CONFLICT (source_asset_id) DO UPDATE SET music_asset_id=$2, voice_asset_id=$3 RETURNING (SELECT cover_id FROM projects WHERE id=$1)`, [p.id, music, voice, src.id], t); if (!now) return null;
+    for (const v of await q(`SELECT id FROM covers WHERE project_id=$1 AND source_asset_id=$2 AND status='fitting' ORDER BY version_no`, [p.id, src.id], t)) await enqueueFit(p, v.id, v.id !== now.cover_id, t); return now;
+  });
+  if (!kept) await dropAssets('id=ANY($1)', [[music, voice]]); return r.voice; // the song has another recording by now, or it was split meanwhile
+}
 /** The timing of an instrumental without a singer: as in the user's recording, mapped over by harmony. */
 async function byHarmony(p: Row, cv: Row, ly: Row) {
   const src = (await one('SELECT a.duration_sec, n.features, n.detailed FROM assets a JOIN analyses n ON n.asset_id=a.id WHERE a.id=$1', [cv.source_asset_id ?? p.source_asset_id]))!; await analyzeAsset((await assetOf(cv.mp3_asset_id))!);

@@ -8,7 +8,7 @@ import type { Part } from '../../shared/parts.ts';
 import type { Fitting } from '../../shared/quality.ts';
 import type { Dictating, Laying, Listening, Remaking, Separating, Sorting, Splitting, Timing, VoiceJob } from './voice-process.ts';
 
-interface Options { signal: AbortSignal; onProgress?: (p: number) => void }
+export interface Options { signal: AbortSignal; onProgress?: (p: number) => void }
 export interface Apart { /** The same take without the singer, lossless and as MP3. Exactly as long as the song. */ music: string; mp3: string; /** The singer alone, as the timer needs it. */ voice: string; /** Seconds of words that can still be heard in the music. */ left: number; /** By how many dB the music was made louder, so that it is as loud as the song. */ raised: number; duration: number }
 /** The same from the files of another program. `song` is both together, if the song itself was not there. */
 export type Laid = Omit<Apart, 'voice'> & { voice: string | null; song: string | null };
@@ -39,6 +39,8 @@ export async function remake(x: Omit<Remaking, 'task' | 'dir'>, dir: string, o: 
 export const layStems = (x: Omit<Laying, 'task' | 'dir'>, dir: string, o: Options) => listening<Laid>({ task: 'stems', ...x, dir }, o);
 /** `music` is for a whole song instead of a voice: its music alone, so that the singer can be found from the two. */
 export const timeOnSinger = (voice: string, lyrics: string, duration: number, { music, ...o }: Options & { music?: string }) => listening<ReturnType<typeof timeOnVoice>>({ task: 'time', voice, music, lyrics, duration }, o);
+/** The same for a version without a singer: the one of the recording, `song`, is moved into step with it, `made`. Null if that version does not follow the recording. */
+export const timeAlong = (voice: string, along: { song: string; made: string }, lyrics: string, duration: number, o: Options) => listening<ReturnType<typeof timeOnVoice> | null>({ task: 'time', voice, along, lyrics, duration }, o);
 /** Writes down what a singer sings, line by line. Null means that no words can be made out. */
 export const writeDown = (voice: string, o: Options) => listening<string | null>({ task: 'dictate', voice }, o);
 /** Tells what files that came together are, and which version they belong to. It compares whole songs, so it has a process of its own: the web server goes on answering. */

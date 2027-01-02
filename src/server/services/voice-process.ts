@@ -1,4 +1,4 @@
-/** Child process: takes the singer out of a song, lays the files of other programs onto it, moves the original singer onto new music, writes down the words of a singer, or times them. The models need up to three gigabytes of memory, which are given back when this process ends. */
+/** Child process: takes the singer out of a song, lays the files of other programs onto it, moves the original singer onto new music, writes down the words of a singer, or times them on one. The models need up to three gigabytes of memory, which are given back when this process ends. */
 import { InferenceSession, Tensor } from 'onnxruntime-node';
 import { readFile } from 'node:fs/promises';
 import { setPriority } from 'node:os';
@@ -22,7 +22,7 @@ export interface Listening { models: { split: string; listen: string; letters: s
 export interface Sorting { task: 'sort'; files: { name: string; file: string }[]; versions: { no: number; file: string }[]; only?: number }
 export interface Splitting { task: 'split'; song: string; dir: string; /** Words came with it, so somebody most likely sings them. */ words?: boolean }
 export interface Laying { task: 'stems'; music: Laid; voice?: Laid; song?: string; dir: string }
-export interface Timing { task: 'time'; voice: string; /** Set if `voice` is the whole song: its music alone, in step with it. */ music?: string; lyrics: string; duration: number }
+export interface Timing { task: 'time'; voice: string; /** Set if `voice` is the whole song: its music alone, in step with it. */ music?: string; /** Set if `voice` sings in the recording, `song`, and the words are for a version without a singer, `made`. */ along?: { song: string; made: string }; lyrics: string; duration: number }
 export interface Separating { task: 'separate'; song: string; dir: string }
 export interface Remaking { task: 'remake'; /** Music that was made again from `song`. */ made: string; song: string; /** The two halves of the song. */ music: string; voice: string; dir: string }
 export interface Dictating { task: 'dictate'; /** The singer alone. */ voice: string }
@@ -107,5 +107,7 @@ async function dictated(j: Listening & Dictating, tell: (p: number) => void) {
 const ON_NOTES = 0.1;
 const sort = (j: Sorting) => { const as = ({ file, ...x }: { file: string }) => ({ ...x, sound: () => mono(file, COMPARE_RATE) }); return sortFiles(j.files.map(as) as any, j.versions.map(as) as any, j.only); };
 async function time(j: Listening & Timing, tell: (p: number) => void) {
-  const x = await mono(j.voice), h = await listen(j.music ? singerOf(x, await mono(j.music), 0, LISTEN_RATE) : x, await recognizer(j), readLyrics(j.lyrics).lines.map((l) => l.text), { onProgress: tell }); return timeOnVoice(h, j.lyrics, j.duration);
+  let x: Float32Array = await mono(j.voice); if (j.music) x = singerOf(x, await mono(j.music), 0, LISTEN_RATE);
+  if (j.along) { const way = wayOf(await mono(j.along.song, WAY_RATE), await mono(j.along.made, WAY_RATE)); if (!way) return null; [x] = carried([x], LISTEN_RATE, stretchesOf(x, LISTEN_RATE, way, j.duration).keep, Math.round(j.duration * LISTEN_RATE)); }
+  const r = timeOnVoice(await listen(x, await recognizer(j), readLyrics(j.lyrics).lines.map((l) => l.text), { onProgress: tell }), j.lyrics, j.duration); return j.along ? { ...r, method: r.method.replace('the singer of this version', 'the singer of your recording, moved into step with this version') } : r;
 }

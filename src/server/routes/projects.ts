@@ -14,7 +14,7 @@ import { takeFiles, type Upload } from '../services/intake.ts';
 import { changeWay, partsOf, splitAgain, takeRemade } from '../services/reproduce.ts';
 import { editSong } from '../services/song.ts';
 import { wordsAt } from '../services/words.ts';
-import { advance, approveCover, designFor, fillWords, importCovers, isReproduced, newCover, notArranged, releaseCover, restartCover, retry, startCover, startVideo, tryVideo } from '../jobs/pipeline.ts';
+import { advance, approveCover, designFor, fillWords, importCovers, isReproduced, newCover, notArranged, releaseCover, restartCover, retry, startCover, startVideo, tryVideo, wordsGiven, writeWords } from '../jobs/pipeline.ts';
 import { askClaude, BY_ITSELF, chatIsGone, stopWork, workGoesWell } from '../jobs/auto.ts';
 import { discard, dropAssets, enqueue, enqueueFit, enqueueSplit } from '../jobs/queue.ts';
 import { aceAccount } from '../services/ace.ts';
@@ -221,18 +221,20 @@ export function projectRoutes(app: FastifyInstance) {
   app.post('/api/projects/:id/detailed', async (r) => { await needApi(r); const p = await mine(r); await update('projects', p.id, { settings: { ...p.settings, detailed: true } }); await q('UPDATE syncs SET lyrics_version=0 WHERE project_id=$1 AND method NOT LIKE $2', [p.id, 'Edited%']); await advance(p.id); return { ok: true }; });
 
   app.put('/api/projects/:id/lyrics', async (r) => {
-    const p = await mine(r), b = z.object({ body: z.string().trim().min(1, 'The lyrics are empty.').max(20_000), source: z.enum(['typed', 'file', 'licensed', 'public_domain', 'transcribed', 'sung', 'claude']).default('typed'), rightsConfirmed: z.literal(true, { error: 'Confirm that you may use these lyrics.' }), rightsNote: z.string().max(500).default(''), version: z.number().int().min(0) }).parse(r.body);
+    const p = await mine(r), b = z.object({ body: z.string().trim().min(1, 'The lyrics are empty.').max(20_000), source: z.enum(['typed', 'file', 'licensed', 'public_domain', 'transcribed', 'sung', 'claude', 'heard']).default('typed'), rightsConfirmed: z.literal(true, { error: 'Confirm that you may use these lyrics.' }), rightsNote: z.string().max(500).default(''), version: z.number().int().min(0) }).parse(r.body);
     if (!parseLyrics(b.body).length) throw new UserError('There are no sung lines in that text.'); const old = await one('SELECT version, body FROM lyrics WHERE project_id=$1', [p.id]);
     if ((old?.version ?? 0) !== b.version) throw new UserError('These lyrics were changed on another device. Reload to see the newer text.', 409, 'conflict');
     const bump = old && old.body === b.body ? 0 : 1, ok = await one(`INSERT INTO lyrics (project_id,body,source,rights_note,reviewed) VALUES ($1,$2,$3,$4,true) ON CONFLICT (project_id) DO UPDATE SET body=$2, source=$3, rights_note=$4, reviewed=true, version=lyrics.version+$6, updated_at=now() WHERE lyrics.version=$5 RETURNING version`, [p.id, b.body, b.source, b.rightsNote || null, b.version, bump]);
-    if (!ok) throw new UserError('These lyrics were changed on another device. Reload to see the newer text.', 409, 'conflict'); await audit(r.user.id, 'lyrics.saved', p.id, { source: b.source }); await advance(p.id, { clear: true }); return { version: ok.version };
+    if (!ok) throw new UserError('These lyrics were changed on another device. Reload to see the newer text.', 409, 'conflict'); await wordsGiven(p.id); await audit(r.user.id, 'lyrics.saved', p.id, { source: b.source }); await advance(p.id, { clear: true }); return { version: ok.version };
   });
   /** Words from Claude: what the user dictated, or what Claude wrote for them. The user still has to read and confirm them. */
   app.post('/api/projects/:id/lyrics/draft', async (r) => {
     const p = await mine(r), b = z.object({ body: z.string().trim().min(1, 'The lyrics are empty.').max(20_000), replace: z.boolean().default(false) }).parse(r.body); if (!parseLyrics(b.body).length) throw new UserError('There are no sung lines in that text.');
     const ok = await one(`INSERT INTO lyrics (project_id,body,source,reviewed) VALUES ($1,$2,'claude',false) ON CONFLICT (project_id) DO UPDATE SET body=$2, source='claude', rights_note=NULL, reviewed=false, version=lyrics.version+1, updated_at=now() WHERE $3 OR NOT lyrics.reviewed RETURNING version`, [p.id, b.body, b.replace]);
-    if (!ok) throw new UserError('This song has words that the user has checked already. Replace them only if the user asked for that.', 409, 'reviewed'); await audit(r.user.id, 'lyrics.drafted', p.id); await advance(p.id, { clear: true }); return { version: ok.version };
+    if (!ok) throw new UserError('This song has words that the user has checked already. Replace them only if the user asked for that.', 409, 'reviewed'); await wordsGiven(p.id); await audit(r.user.id, 'lyrics.drafted', p.id); await advance(p.id, { clear: true }); return { version: ok.version };
   });
+  /** The studio listens for the words once more, after it could not write them down. */
+  app.post('/api/projects/:id/words', async (r) => { await writeWords(await mine(r)); return { ok: true }; });
   app.post('/api/projects/:id/lyrics/transcribe', async (r) => { await needApi(r); const p = await mine(r); if (!p.source_asset_id || !p.rights) throw new UserError('Add a recording and confirm your rights first.'); await enqueue({ type: 'describe', userId: r.user.id, projectId: p.id }); await emit(r.user.id, 'project', p.id); return { ok: true }; });
   app.post('/api/projects/:id/sync', async (r) => { const p = await mine(r); if (!p.cover_id || !(await one('SELECT 1 FROM lyrics WHERE project_id=$1', [p.id]))) throw new UserError('Approve an instrumental and add lyrics first.'); await enqueue({ type: 'sync', userId: r.user.id, projectId: p.id }); await advance(p.id, { clear: true }); return { ok: true }; });
   app.put('/api/projects/:id/sync', async (r) => {

@@ -2,10 +2,12 @@ import { one, q, tx, type Row, type Tx, pool } from '../db.ts';
 import { emit } from '../util.ts';
 
 /** io = mostly waiting on other services; cpu = analysis and rendering; voice = taking out a singer, which takes minutes and must not hold up the rest. Nobody waits for `research` and `clean`, so the pages do not show them. */
-export const LANES: Record<string, 'io' | 'cpu' | 'voice'> = { identify: 'io', research: 'io', fetch_source: 'io', analyze: 'cpu', arrange: 'io', cover: 'io', split: 'voice', separate: 'voice', fit: 'voice', sync: 'cpu', render: 'cpu', preview: 'cpu', detail: 'io', describe: 'io', vocal_check: 'io', cloud: 'io', publish: 'io', clean: 'io' };
+export const LANES: Record<string, 'io' | 'cpu' | 'voice'> = { identify: 'io', research: 'io', fetch_source: 'io', analyze: 'cpu', arrange: 'io', cover: 'io', split: 'voice', separate: 'voice', fit: 'voice', words: 'voice', sync: 'cpu', render: 'cpu', preview: 'cpu', detail: 'io', describe: 'io', vocal_check: 'io', cloud: 'io', publish: 'io', clean: 'io' };
 /** Jobs on the main production line. The others run beside it and never hold it up. */
 export const PIPELINE = ['identify', 'fetch_source', 'analyze', 'detail', 'arrange', 'separate', 'fit', 'cover', 'split', 'sync', 'render'];
-const ATTEMPTS: Record<string, number> = { identify: 5, research: 5, split: 2, separate: 2, fit: 2, render: 3, cloud: 6, publish: 3, clean: 11 };
+/** Everything that brings a song further: the line, and its words, which are written down beside it. */
+export const NEEDED = [...PIPELINE, 'words'];
+const ATTEMPTS: Record<string, number> = { identify: 5, research: 5, split: 2, separate: 2, fit: 2, words: 2, render: 3, cloud: 6, publish: 3, clean: 11 };
 export const LEASE = 60;
 
 /** Returns null when the same work is already queued or running. */
@@ -21,13 +23,14 @@ const onVersion = (type: 'split' | 'fit') => (p: Row, coverId: string, spare: bo
 export const enqueueSplit = onVersion('split');
 /** Music that was made again is laid under the original singer. */
 export const enqueueFit = onVersion('fit');
+/** What somebody waits for comes first. Then come words and spare versions, and last of all a singer who is taken out while nothing waits for that. */
 export async function claim(lane: string, worker: string): Promise<Row | null> {
   return (await one(
     `UPDATE jobs SET status='running', attempts=attempts+1, locked_by=$2, locked_until=now()+interval '${LEASE} seconds', started_at=coalesce(started_at,now())
      WHERE id=(SELECT j.id FROM jobs j LEFT JOIN projects p ON p.id=j.project_id
        WHERE j.lane=$1 AND j.status='queued' AND j.run_at<=now() AND (p.id IS NULL OR NOT p.paused OR j.payload ? 'inflight' OR NOT j.type = ANY($3))
        AND NOT (j.payload ? 'spare' AND EXISTS (SELECT 1 FROM jobs f WHERE f.project_id=j.project_id AND f.type='cover' AND f.status IN ('queued','running') AND f.run_at<=now()))
-       ORDER BY coalesce(p.priority,0) DESC, j.payload ? 'spare', coalesce(p.position,0), j.run_at LIMIT 1 FOR UPDATE OF j SKIP LOCKED) RETURNING *`, [lane, worker, PIPELINE])) ?? null;
+       ORDER BY coalesce(p.priority,0) DESC, j.type='separate' AND NOT EXISTS (SELECT 1 FROM covers v WHERE v.project_id=j.project_id AND v.status='fitting'), j.type='words' OR j.payload ? 'spare', coalesce(p.position,0), j.run_at LIMIT 1 FOR UPDATE OF j SKIP LOCKED) RETURNING *`, [lane, worker, NEEDED])) ?? null;
 }
 /** False means the lease was lost or the job was cancelled: stop working on it. */
 export async function heartbeat(id: string, worker: string) {

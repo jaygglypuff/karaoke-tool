@@ -50,9 +50,9 @@ export const turnAway = (cv: Row, why: string) => tx(async (t) => {
   await lock(cv.project_id, t); if (!(await one(`UPDATE covers SET status='failed', error=$2, import=import-'assetId' WHERE id=$1 AND status='fitting' RETURNING id`, [cv.id, why], t))) return;
   await discard(await q('DELETE FROM assets WHERE id=$1 RETURNING storage_key, user_id', [cv.import.assetId], t), t); await goOnWithAnother(cv.project_id, cv.id, t);
 });
-/** The song gets another recording: what was split from the old one goes, and what was still being made from it is given up. Finished versions have files of their own and stay. */
+/** The song gets another recording: what was split from the old one goes, and the words that were taken from it, unless somebody has read them. What was still being made from it is given up. Finished versions have files of their own and stay. */
 export async function forgetParts(projectId: string, t: Tx) {
-  await q(`UPDATE jobs SET status='dismissed', finished_at=now() WHERE project_id=$1 AND type IN ('separate','fit') AND status IN ('queued','running')`, [projectId], t);
+  await q(`UPDATE jobs SET status='dismissed', finished_at=now() WHERE project_id=$1 AND type IN ('separate','fit','words') AND status IN ('queued','running')`, [projectId], t); if (await one(`DELETE FROM lyrics WHERE project_id=$1 AND NOT reviewed AND source IN ('heard','file') RETURNING 1`, [projectId], t)) await q('UPDATE syncs SET lyrics_version=0 WHERE project_id=$1', [projectId], t);
   const open = await q(`SELECT import->>'assetId' AS file FROM covers WHERE project_id=$1 AND status='fitting' FOR UPDATE`, [projectId], t); await q(`UPDATE covers SET status='failed', error='The recording was replaced while this version was being made.', import=import-'assetId' WHERE project_id=$1 AND status='fitting'`, [projectId], t);
   await q('DELETE FROM parts WHERE project_id=$1', [projectId], t); await discard(await q(`DELETE FROM assets WHERE project_id=$1 AND (kind IN ('original_music','original_voice') OR id=ANY($2)) RETURNING storage_key, user_id`, [projectId, open.map((x) => x.file).filter(Boolean)], t), t);
 }
