@@ -1,10 +1,12 @@
 import { clock } from './pcm.ts';
 import type { Qc, QcCheck } from './types.ts';
-/** How music that was made again was laid on the recording it was made from. */
+import type { Span } from './way.ts';
+/** What is different in music that was made again from a recording. */
 export interface Fitting {
-  /** Seconds by which the whole file came late. */ moved: number; /** The most that it still ran ahead or behind after that, which was evened out. */ evened: number;
-  /** False if the beats could not show its place. */ sure: boolean; /** Seconds of the recording, at its ends, that have no new music. */ short: number;
+  /** The share of the recording that is in it. */ found: number; /** 1.06 is 6 % faster than the recording. */ pace: number; /** How many keys higher, 0 to 11. */ up: number;
+  /** What it leaves out, in seconds of the recording, and what it has more, in its own. */ left: Span[]; added: Span[]; /** Seconds of singing that have no place in it. */ unsung: number;
   /** How well the original singer fits it, as a share of how well they fit their own music. Null if too few notes are sung. */ harmony: number | null;
+  /** How much its beats, notes and chords speak for it, all along the recording. */ score: number;
 }
 /** What was measured in a finished file, by FFmpeg on a server or by the browser itself. */
 export interface Measured {
@@ -17,13 +19,15 @@ export interface Measured {
   /** The words are timed on the singer of this very version, so its length need not be that of the recording. Left out for what the studio has ordered itself. */ sung?: boolean;
   /** Seconds of words that were heard in the music, if it was listened to. */ words?: number;
   /** By how many dB it was made louder, because the music of a song is softer without its singer. */ raised?: number;
-  /** Set if it was made again from the music of the recording, for the original singer. */ fit?: Fitting;
+  /** Set if it was made again from the recording. */ fit?: Fitting;
 }
+const long = (x: Span[]) => x.filter(([a, b]) => b - a >= 2), spans = (x: Span[]) => { const t = x.slice(0, 3).map(([a, b]) => `${clock(a)} to ${clock(b)}`); if (x.length > 3) t.push(`${x.length - 3} more`); return t.length > 1 ? `${t.slice(0, -1).join(', ')} and ${t.at(-1)}` : t[0]; };
 /** Technical checks. They find broken files, not bad music: a person still has to listen. */
 export function grade(m: Measured): Qc {
   const checks: QcCheck[] = [], add = (id: string, label: string, status: QcCheck['status'], detail: string) => checks.push({ id, label, status, detail });
   add('integrity', 'File integrity', m.errors ? 'warn' : 'pass', m.errors ? `${m.errors} decoding errors` : 'Decodes from start to end without errors');
-  if (m.expected) {
+  if (m.fit && m.expected) add('duration', 'Length', m.duration >= 25 ? 'pass' : 'fail', `${m.duration.toFixed(1)} s, your recording ${m.expected.toFixed(1)} s`);
+  else if (m.expected) {
     const off = Math.abs(m.duration - m.expected) / m.expected;
     if (m.sung) add('duration', 'Length', off < 0.04 ? 'pass' : m.duration < m.expected * 0.6 ? 'fail' : 'warn', `${m.duration.toFixed(1)} s, your recording ${m.expected.toFixed(1)} s. The words are timed on this version.`);
     else add('duration', 'Length', off < 0.08 ? 'pass' : off < 0.3 ? 'warn' : 'fail', `${m.duration.toFixed(1)} s, requested ${m.expected.toFixed(0)} s`);
@@ -38,14 +42,20 @@ export function grade(m: Measured): Qc {
   if (m.words !== undefined) add('instrumental', 'No singer left', m.words ? 'warn' : 'pass', m.words ? `Words can still be heard for about ${Math.max(1, Math.round(m.words))} s. Listen for them.` : 'No words are heard in the music');
   else add('instrumental', 'Instrumental only', 'unknown', m.sung === undefined ? 'Requested without lyrics, which ACE Music documents as instrumental. Not verified by ear: please listen for stray vocals.' : 'Nobody has listened for a singer yet. Please do, all the way through.');
   if (m.fit) {
-    const { moved, evened, sure, short, harmony: h } = m.fit;
-    add('timing', 'In step with your recording', !sure || short > 0.5 ? 'warn' : 'pass', !sure ? 'The beats do not show where it belongs, so it starts where your recording starts. Listen whether the singer is in step.' : short > 0.5 ? `For about ${Math.round(short)} s at the beginning or the end of your recording there is no new music` : [Math.abs(moved) >= 0.1 ? `It came ${Math.abs(moved).toFixed(1)} s ${moved > 0 ? 'late' : 'early'} and was moved into place` : 'It starts where your recording starts', evened >= 0.01 ? `. Where it ran up to ${Math.round(evened * 1000)} ms ahead or behind, that was evened out.` : ''].join(''));
-    add('harmony', 'Fits the singer', h === null ? 'unknown' : h >= 0.7 ? 'pass' : h >= 0.35 ? 'warn' : 'fail', h === null ? 'Too few notes are sung to compare. Listen whether the singer sounds in tune.' : h >= 0.7 ? 'It keeps the harmonies that the singer sings to' : h >= 0.35 ? 'In places it leaves the harmonies of your recording. Listen whether the singer still sounds in tune.' : 'It has other harmonies than your recording, so the singer sounds out of tune. Use the other version, or generate again.');
+    const { found, pace, up, unsung, harmony: h } = m.fit, gone = long(m.fit.left), more = long(m.fit.added), lost = unsung >= 1, off = Math.abs(pace - 1) * 100, keys = Math.min(up, 12 - up), key = up ? `It is ${keys} key${keys > 1 ? 's' : ''} ${up > 6 ? 'lower' : 'higher'} than your recording. ` : '', fits = up || (h !== null && h < 0.35) ? 'fail' : h === null ? 'unknown' : h >= 0.7 ? 'pass' : 'warn';
+    add('parts', 'Same parts as your recording', found < 0.5 ? 'fail' : gone.length || more.length || lost ? 'warn' : 'pass', !gone.length && !more.length && !lost ? 'Every part of your recording is in it, in the same order' : [found < 0.5 ? `Only ${Math.round(100 * found)} % of your recording is in it. Generate again.` : '', gone.length ? `Not in it: ${spans(gone)} of your recording.` : '', lost ? `That leaves out about ${Math.round(unsung)} s of singing.` : gone.length ? 'Nobody sings there.' : '', more.length ? `New in it: ${spans(more)}.` : ''].filter(Boolean).join(' '));
+    add('tempo', 'Same tempo', off < 1 ? 'pass' : 'warn', off < 0.25 ? 'It has the tempo of your recording' : `${off < 1 ? off.toFixed(1) : Math.round(off)} % ${pace > 1 ? 'faster' : 'slower'} than your recording${off < 1 ? '' : '. The words and the singer follow it.'}`);
+    add('harmony', 'Fits the singer', fits, fits === 'fail' ? `${key}The original singer sounds out of tune on it. Use the other version, or choose "Music only" as the sound of the video.` : fits === 'unknown' ? 'Too few notes are sung to compare. Listen whether the singer sounds in tune.' : fits === 'pass' ? 'It keeps the harmonies that the singer sings to' : 'In places it leaves the harmonies of your recording. Listen whether the singer still sounds in tune.');
   }
   for (const w of m.warnings ?? []) add('ace', 'ACE Music note', 'warn', w);
-  return { verdict: worst(checks), checks, loudness: m.integrated, truePeak: m.truePeak, duration: m.duration };
+  return { verdict: worst(checks), checks, loudness: m.integrated, truePeak: m.truePeak, duration: m.duration, ...(m.fit && { fit: m.fit }) };
 }
 export const unreadable = (why: string): Qc => ({ verdict: 'fail', checks: [{ id: 'integrity', label: 'File integrity', status: 'fail', detail: why }] });
 /** Whether one verdict is better than another. */
 export const better = (a: Qc['verdict'], b: Qc['verdict']) => { const order = ['pass', 'warn', 'fail']; return order.indexOf(a) < order.indexOf(b); };
+/** Whether one version comes closer to the recording than another. What is missing counts in the score already. One percent of tempo weighs as much as a tenth of it, another key as much as a third. */
+export function closer(a: Qc, b: Qc | null | undefined): boolean {
+  if (!b) return true; if (!a.fit || !b.fit) return better(a.verdict, b.verdict); if ((a.verdict === 'fail') !== (b.verdict === 'fail')) return b.verdict === 'fail';
+  const near = ({ score, pace, up, added, unsung }: Fitting) => score - 10 * Math.abs(pace - 1) - (up ? 1 : 0) - added.reduce((s, [x, y]) => s + y - x, 0) / 60 - unsung / 20; return near(a.fit) > near(b.fit);
+}
 export const worst = (checks: QcCheck[]): Qc['verdict'] => (checks.some((c) => c.status === 'fail') ? 'fail' : checks.some((c) => c.status === 'warn') ? 'warn' : 'pass');

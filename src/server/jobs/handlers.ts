@@ -9,7 +9,7 @@ import { analyze } from '../../shared/dsp.ts';
 import { NOT_A_RECORDING, peaks } from '../../shared/pcm.ts';
 import { coverName, karaokeName, mixName, originalMusicName, originalVoiceName, remadeName, sungName, videoTag, withoutExt } from '../../shared/names.ts';
 import { layout, type FileOf } from '../../shared/package.ts';
-import { better, worst } from '../../shared/quality.ts';
+import { closer, worst } from '../../shared/quality.ts';
 import { clearWinner, lookUp, resolveUrl, search, STREAMING, type Candidate, type Query } from '../services/discovery.ts';
 import { arrange } from '../services/arrange.ts';
 import { arrangeByRule, STYLES } from '../../shared/arrange.ts';
@@ -184,20 +184,21 @@ export const handlers: Record<string, Handler> = {
       if (!kept) await dropAssets('id=ANY($1)', [[music, voice]]); // the song has another recording by now
     });
   },
-  /** Lays the music that ACE Music made from the song's own under the song's own singer. */
+  /** Compares the music that ACE Music made from a song with the song, and moves the song's own singer onto it. The file itself stays as it came. */
   async fit(c) {
     const p = await load(c), cv = await one('SELECT * FROM covers WHERE id=$1', [c.job.payload.coverId]); if (cv?.status === 'ready') return void (await analyzeAsset((await assetOf(cv.mp3_asset_id))!)); if (cv?.status !== 'fitting') return; // done before its worker stopped, or called off
-    await dropLeftovers(p, cv); const text = 'Laying the new music under your singer', made = await assetOf(cv.import.assetId), own = await partsOf(cv.source_asset_id); if (!made || !own) throw new FatalError('The file for this version is gone. Add it again.'); await c.say(0, text);
+    await dropLeftovers(p, cv); const text = 'Comparing the new music with your recording', made = await assetOf(cv.import.assetId), src = await assetOf(cv.source_asset_id), own = await partsOf(cv.source_asset_id); if (!made || !src || !own) throw new FatalError('The file for this version is gone. Add it again.'); await c.say(0, text);
     await withTemp(async (dir) => {
-      const r = await remake({ made: await toLocal(made, dir), music: await toLocal(own.music, dir), voice: await toLocal(own.voice, dir) }, dir, { signal: c.signal, onProgress: bySteps(c, text) }); if ('refused' in r) return turnAway(cv, r.refused); await c.say(1, 'Checking the instrumental');
-      const song = (await songOf(p)) as any, name = remadeName(song, cv.version_no), mix = mixName(song, cv.version_no), files: Row[] = [], keep = async (kind: string, file: string, filename: string, mime = 'audio/flac') => { const a = await saveAsset({ userId: p.user_id, projectId: p.id, kind, file, filename, mime, duration: r.duration, meta: { coverId: cv.id, version: cv.version_no } }); files.push(a); return a.id as string; };
-      const now = { qc: await qualityCheck(r.music, r.duration, [], { sung: true, words: r.words, fit: r.fit }), duration_sec: r.duration, split_by: 'studio', mp3_asset_id: await keep('instrumental', r.mp3, `${name}.mp3`, 'audio/mpeg'), lossless_asset_id: await keep('instrumental', r.music, `${name}.flac`), mixed_asset_id: await keep('mixed', r.mixed, `${mix}.flac`), sung_asset_id: await keep('sung', r.sung, `${mix}.mp3`, 'audio/mpeg'), voice_asset_id: await keep('voice', r.voice, 'voice.flac') };
+      const file = await toLocal(made, dir), r = await remake({ made: file, song: await toLocal(src, dir), music: await toLocal(own.music, dir), voice: await toLocal(own.voice, dir) }, dir, { signal: c.signal, onProgress: bySteps(c, text) }); if ('refused' in r) return turnAway(cv, r.refused); await c.say(1, 'Checking the instrumental');
+      const song = (await songOf(p)) as any, name = remadeName(song, cv.version_no), mix = mixName(song, cv.version_no), whole = !r.mp3 || /flac|wav/.test(made.mime), files: Row[] = [], keep = async (kind: string, file: string, filename: string, mime = 'audio/flac') => { const a = await saveAsset({ userId: p.user_id, projectId: p.id, kind, file, filename, mime, duration: r.duration, meta: { coverId: cv.id, version: cv.version_no } }); files.push(a); return a.id as string; };
+      const now = { qc: await qualityCheck(file, src.duration_sec, [], { sung: true, words: r.words, fit: r.fit }), duration_sec: r.duration, split_by: 'studio', mp3_asset_id: r.mp3 ? await keep('instrumental', r.mp3, `${name}.mp3`, 'audio/mpeg') : made.id, lossless_asset_id: r.mp3 && whole ? made.id : null, mixed_asset_id: await keep('mixed', r.mixed, `${mix}.flac`), sung_asset_id: await keep('sung', r.sung, `${mix}.mp3`, 'audio/mpeg'), voice_asset_id: await keep('voice', r.voice, 'voice.flac') };
       await sketch(files.find((a) => a.id === now.sung_asset_id)!, r.sung); let waited = true;
       const done = await inTx(async (t) => {
         await lock(p.id, t); if (!(await one(`SELECT 1 FROM covers WHERE id=$1 AND status='fitting'`, [cv.id], t))) return null; // the song got another recording meanwhile
-        const { assetId, ...rest } = cv.import, cov = (await update('covers', cv.id, { ...now, status: 'ready', error: null, import: rest }, t))!; await discard(await q('DELETE FROM assets WHERE id=$1 RETURNING storage_key, user_id', [assetId], t), t);
+        const { assetId, ...rest } = cv.import, cov = (await update('covers', cv.id, { ...now, status: 'ready', error: null, import: rest }, t))!;
+        if (whole) await update('assets', assetId, { kind: 'instrumental', filename: `${name}${extOf(made.filename)}`, meta: { ...made.meta, coverId: cv.id, version: cv.version_no } }, t); else await discard(await q('DELETE FROM assets WHERE id=$1 RETURNING storage_key, user_id', [assetId], t), t); // the music is the file that was handed in
         const use = await one('SELECT c.id, c.status, c.approved_at, c.qc FROM projects p JOIN covers c ON c.id=p.cover_id WHERE p.id=$1', [p.id], t); waited = use?.id === cv.id;
-        if (use?.status === 'ready' && !use.approved_at && better(cov.qc.verdict, use.qc?.verdict)) await q('UPDATE projects SET cover_id=$2 WHERE id=$1', [p.id, cv.id], t); return cov; // ACE Music makes two at a time: the one that did better is heard first
+        if (use?.status === 'ready' && !use.approved_at && closer(cov.qc, use.qc)) await q('UPDATE projects SET cover_id=$2 WHERE id=$1', [p.id, cv.id], t); return cov; // ACE Music makes two at a time: the one that comes closer to the recording is used
       });
       if (!done) return dropAssets('id=ANY($1)', [files.map((a) => a.id)]); await usage(p.user_id, 'audio_seconds', r.duration, 0, p.id); await analyzeAsset((await assetOf(done.mp3_asset_id))!);
       if (!waited) await notify(p.user_id, 'version_ready', `Version ${cv.version_no} is ready · ${p.name}`, 'Listen to it on the page of the song.', p.id);

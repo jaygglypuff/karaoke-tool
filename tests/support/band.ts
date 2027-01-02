@@ -39,8 +39,8 @@ export function play(notes: Note[], { late = () => 0, again = false, up = 0, ski
   return x;
 }
 
-/** A recording for the tiny models: its band stays below 800 Hz, and its singer sings every letter as a tone above that. With `again`, `band` gives the same music as others would play it. */
+/** A recording for the tiny models: its band stays below 800 Hz, and its singer sings every letter as a tone above that. With `again`, `band` gives the same music as others would play it, and with `parts` only these parts of it, or at another pace. */
 export function session(words: Sung[], { seed = 3, bpm = 96, seconds = 41, loop = false } = {}) {
-  const notes = score(seed, { seconds, bpm, loop }), band = (o: Way = {}) => play(notes, { low: true, rate: 44100, ...o }).map((v) => v * 0.35), music = band(), length = music.length / 44100, singer = sungSong(length, words, { music: 0 }).L;
+  const notes = score(seed, { seconds, bpm, loop }), band = (o: Way = {}, parts?: [from: number, to: number][], pace = 1) => play(parts ? recut(notes, parts, pace).notes : notes, { low: true, rate: 44100, ...o }).map((v) => v * 0.35), music = band(), length = music.length / 44100, singer = sungSong(length, words, { music: 0 }).L;
   return { seconds: length, band, music, singer, song: music.map((v, i) => v + singer[i]) };
 }

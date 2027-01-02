@@ -15,8 +15,8 @@ export type Laid = Omit<Apart, 'voice'> & { voice: string | null; song: string |
 
 /** A recording in two: its music, 16 bit, as ACE Music gets it, and its singer, 24 bit. Equally long, and equally loud to each other as they were. */
 export interface Halves { music: string; voice: string; duration: number }
-/** The new music alone, lossless and as MP3, and the same with the original singer. All exactly as long as the recording. */
-export interface Remade { music: string; mp3: string; mixed: string; sung: string; /** The singer alone, as the timer needs it. */ voice: string; duration: number; /** Seconds of words that are heard in the new music. */ words: number; fit: Fitting }
+/** New music with the original singer on top, lossless and as MP3. All exactly as long as the new music, which is not touched. */
+export interface Remade { mixed: string; sung: string; /** The singer alone, as the timer needs it. */ voice: string; /** The music as an MP3, if it came as something else. */ mp3?: string; duration: number; /** Seconds of words that are heard in the new music. */ words: number; fit: Fitting }
 
 async function listening<T>(job: Splitting | Laying | Timing | Separating | Remaking, o: Options): Promise<T> { const [split, listen, letters] = [await ensureModel(SPLITTER), await ensureModel(LISTENER), await ensureModel(LETTERS)]; return work({ ...job, models: { split, listen, letters }, threads: env.voiceThreads } satisfies Listening & typeof job, o); }
 function work<T>(job: VoiceJob, o: Options): Promise<T> {
@@ -33,7 +33,7 @@ export async function takeApart(song: string, dir: string, o: Options & { words?
 }
 /** Splits the original recording. Null means that no singer is heard in it. */
 export async function separate(song: string, dir: string, o: Options): Promise<Halves | null> { await identifyAudio(song); return listening<Halves | null>({ task: 'separate', song, dir }, o); }
-/** Makes a song from music that was made again and the two halves of the original. `refused` says why that is not possible. */
+/** Moves the original singer onto music that was made again. `refused` says why that is not possible. */
 export async function remake(x: Omit<Remaking, 'task' | 'dir'>, dir: string, o: Options): Promise<{ refused: string } | Remade> { await identifyAudio(x.made); return listening<{ refused: string } | Remade>({ task: 'remake', ...x, dir }, o); }
 /** Uses what another program made of the song instead: the music, and the singer if it is there. */
 export const layStems = (x: Omit<Laying, 'task' | 'dir'>, dir: string, o: Options) => listening<Laid>({ task: 'stems', ...x, dir }, o);

@@ -1,3 +1,5 @@
+import type { Fitting } from './quality.ts';
+
 export interface Word { text: string; start: number; end: number }
 export type TimingOrigin = 'provided' | 'melody' | 'estimated' | 'manual' | 'voice';
 export interface Line {
@@ -30,7 +32,7 @@ export interface Report {
   detail?: { description?: string | null; structureFromAce?: boolean };
 }
 export interface QcCheck { id: string; label: string; status: 'pass' | 'warn' | 'fail' | 'unknown'; detail: string }
-export interface Qc { verdict: 'pass' | 'warn' | 'fail'; checks: QcCheck[]; loudness?: number; truePeak?: number; duration?: number }
+export interface Qc { verdict: 'pass' | 'warn' | 'fail'; checks: QcCheck[]; loudness?: number; truePeak?: number; duration?: number; /** Only of music that was made again from the recording. */ fit?: Fitting }
 
 export const STATUSES = ['waiting', 'researching', 'awaiting_confirmation', 'awaiting_source', 'analyzing', 'awaiting_arrangement', 'awaiting_cover', 'awaiting_instrumental', 'generating', 'awaiting_review',
   'awaiting_lyrics', 'synchronizing', 'ready_to_render', 'rendering', 'completed', 'failed', 'paused', 'cancelled'] as const;
