@@ -1,37 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { FIT_RATE as RATE, fitOf, fitted, harmony, lateAt, uncovered, type Fit } from '../src/shared/fit.ts';
+import { play, score, type Note, type Way } from './support/band.ts';
 
-const hz = (m: number) => 440 * 2 ** ((m - 69) / 12), dice = (seed: number) => () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-interface Note { t: number; kind: 'kick' | 'snare' | 'hat' | 'bass' | 'chord' | 'tune' | 'voice'; midi: number; long: number; loud: number }
-/** What a band plays, drawn by `seed`. No two bars are alike, unless it is a `loop`. */
-function score(seed: number, { seconds = 80, bpm = 96, loop = false } = {}): Note[] {
-  const out: Note[] = [], beat = 60 / bpm, key = 48 + (seed * 5) % 12, scale = [0, 2, 4, 5, 7, 9, 11]; let r = dice(seed * 7919 + 1);
-  for (let bar = 0; (bar + 1) * 4 * beat < seconds; bar++) {
-    if (loop) r = dice(seed * 7919 + 1); const t = bar * 4 * beat, root = Math.floor(r() * 6), tone = (k: number) => key + 12 * Math.floor((root + k) / 7) + scale[(root + k) % 7];
-    const add = (at: number, kind: Note['kind'], midi: number, long: number, loud = 0.7 + 0.3 * r()) => out.push({ t: t + at, kind, midi, long, loud });
-    for (let i = 0; i < 16; i++) { const at = (i * beat) / 4; if (r() < (i % 8 ? 0.15 : 0.95)) add(at, 'kick', 0, 0.15); if (r() < (i % 8 === 4 ? 0.95 : 0.08)) add(at, 'snare', 0, 0.12); if (r() < 0.55) add(at, 'hat', 0, 0.04); if (r() < 0.3) add(at, 'bass', tone(0) - 12, beat / 2); }
-    for (const k of [0, 2, 4]) { add(0, 'chord', tone(k) + 12, 2 * beat); add((r() < 0.5 ? 2 : 2.5) * beat, 'chord', tone(k) + 12, 1.5 * beat); }
-    for (let i = 0; i < 8; i++) if (r() < 0.5) add((i * beat) / 2, 'tune', tone([0, 2, 4, 7, 9][Math.floor(r() * 5)]) + 24, beat / 2);
-    for (let i = 0; i < 4; i++) if (r() < 0.75) add(i * beat, 'voice', tone(r() < 0.8 ? [0, 2, 4][Math.floor(r() * 3)] : 1) + 12, beat * 0.9);
-  }
-  return out;
-}
-interface Way { /** Seconds by which each note comes late. */ late?: (t: number) => number; /** Other instruments, and not every note the same. */ again?: boolean; up?: number; /** Notes that are left out. */ skip?: (n: Note) => boolean; singer?: boolean }
-/** Plays it. */
-function play(notes: Note[], { late = () => 0, again = false, up = 0, skip = () => false, singer = false }: Way = {}): Float32Array {
-  const end = Math.max(...notes.map((n) => n.t + n.long + late(n.t))) + 0.5, x = new Float32Array(Math.ceil(end * RATE)), r = dice(again ? 99 : 7);
-  for (const n of notes) {
-    if ((n.kind === 'voice') !== singer || skip(n)) continue; const drum = ['kick', 'snare', 'hat'].includes(n.kind); if (again && r() < 0.08) continue;
-    const f = hz(n.midi + up), from = Math.round((n.t + late(n.t)) * RATE), len = Math.round(n.long * (again && drum ? 1.6 : 1) * RATE), loud = n.loud * (again ? 0.6 + 0.6 * r() : 1), soft = again ? 0.006 : 0.003; let low = 0;
-    for (let i = Math.max(0, -from); i < len && from + i < x.length; i++) {
-      const t = i / RATE, up = Math.min(1, t / soft) * Math.min(1, (len - i) / (0.02 * RATE)), tone = (k: number) => Math.sin(2 * Math.PI * f * k * t);
-      const v = n.kind === 'kick' ? 0.8 * Math.sin(2 * Math.PI * (again ? 75 : 55) * t) * Math.exp(-t * 20) : n.kind === 'snare' ? 0.35 * (low = again ? 0.5 * low + (r() - 0.5) : r() * 2 - 1) * Math.exp(-t * 25) : n.kind === 'hat' ? 0.12 * (r() * 2 - 1) * Math.exp(-t * (again ? 40 : 90))
-        : n.kind === 'bass' ? 0.3 * (tone(1) + (again ? 0.5 * tone(2) + 0.3 * tone(3) : 0)) : n.kind === 'chord' ? 0.1 * (again ? tone(1) + 0.6 * tone(2) + 0.4 * tone(3) + 0.2 * tone(4) : tone(1) + 0.3 * tone(2)) * Math.exp(-t * (again ? 0.5 : 1.5)) : 0.12 * (tone(1) + (again ? 0.2 * tone(3) : 0.5 * tone(2)));
-      x[from + i] += v * up * loud;
-    }
-  }
-  return x;
-}
 const every = (f: Fit, seconds: number, late: (t: number) => number, margin = 4) => { const e: number[] = []; for (let t = margin; t < seconds - margin; t++) e.push(Math.abs(lateAt(f, t) - late(t))); return e.sort((a, b) => a - b); };
 const found = (a: Float32Array, b: Float32Array): Fit => { const f = fitOf(a, b); if (typeof f === 'string') throw new Error(`It says: ${f}`); return f; };
 const notes = score(3), original = play(notes);

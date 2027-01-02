@@ -83,7 +83,7 @@ export async function loudness(file: string): Promise<{ integrated: number; true
 }
 
 /** Measures a finished file with FFmpeg. What counts as a fault is decided in shared/quality.ts. */
-export async function qualityCheck(file: string, expected: number | null, warnings: string[] = [], about: Pick<Measured, 'sung' | 'words' | 'raised'> = {}): Promise<Qc> {
+export async function qualityCheck(file: string, expected: number | null, warnings: string[] = [], about: Pick<Measured, 'sung' | 'words' | 'raised' | 'fit'> = {}): Promise<Qc> {
   let p: Probe, errors: number;
   try {
     p = await probe(file); const { stderr } = await ff(['-v', 'error', ...SAFE, '-i', file, '-vn', '-f', 'null', '-']);

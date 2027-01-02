@@ -1,18 +1,24 @@
-/** Takes the singer out of a cover, and times the words on them. */
+/** Takes the singer out of a cover or a recording, puts them on new music, and times the words on them. */
 import { fork } from 'node:child_process';
 import { env } from '../env.ts';
 import type { timeOnVoice } from '../../shared/align.ts';
 import { ensureModel, LETTERS, LISTENER, SPLITTER } from './models.ts';
 import { identifyAudio } from './media.ts';
 import type { Part } from '../../shared/parts.ts';
-import type { Laying, Listening, Sorting, Splitting, Timing, VoiceJob } from './voice-process.ts';
+import type { Fitting } from '../../shared/quality.ts';
+import type { Laying, Listening, Remaking, Separating, Sorting, Splitting, Timing, VoiceJob } from './voice-process.ts';
 
 interface Options { signal: AbortSignal; onProgress?: (p: number) => void }
 export interface Apart { /** The same take without the singer, lossless and as MP3. Exactly as long as the song. */ music: string; mp3: string; /** The singer alone, as the timer needs it. */ voice: string; /** Seconds of words that can still be heard in the music. */ left: number; /** By how many dB the music was made louder, so that it is as loud as the song. */ raised: number; duration: number }
 /** The same from the files of another program. `song` is both together, if the song itself was not there. */
 export type Laid = Omit<Apart, 'voice'> & { voice: string | null; song: string | null };
 
-async function listening<T>(job: Splitting | Laying | Timing, o: Options): Promise<T> { const [split, listen, letters] = [await ensureModel(SPLITTER), await ensureModel(LISTENER), await ensureModel(LETTERS)]; return work({ ...job, models: { split, listen, letters }, threads: env.voiceThreads } satisfies Listening & typeof job, o); }
+/** A recording in two: its music, 16 bit, as ACE Music gets it, and its singer, 24 bit. Equally long, and equally loud to each other as they were. */
+export interface Halves { music: string; voice: string; duration: number }
+/** The new music alone, lossless and as MP3, and the same with the original singer. All exactly as long as the recording. */
+export interface Remade { music: string; mp3: string; mixed: string; sung: string; /** The singer alone, as the timer needs it. */ voice: string; duration: number; /** Seconds of words that are heard in the new music. */ words: number; fit: Fitting }
+
+async function listening<T>(job: Splitting | Laying | Timing | Separating | Remaking, o: Options): Promise<T> { const [split, listen, letters] = [await ensureModel(SPLITTER), await ensureModel(LISTENER), await ensureModel(LETTERS)]; return work({ ...job, models: { split, listen, letters }, threads: env.voiceThreads } satisfies Listening & typeof job, o); }
 function work<T>(job: VoiceJob, o: Options): Promise<T> {
   return new Promise((ok, bad) => {
     const c = fork(new URL('./voice-process.ts', import.meta.url), { execArgv: ['--import', 'tsx'], stdio: ['ignore', 'inherit', 'inherit', 'ipc'], serialization: 'advanced' }), kill = () => c.kill('SIGKILL'); let done: { value: T } | undefined, error: Error | undefined;
@@ -25,6 +31,10 @@ function work<T>(job: VoiceJob, o: Options): Promise<T> {
 export async function takeApart(song: string, dir: string, o: Options & { words?: boolean }): Promise<Apart | null> {
   await identifyAudio(song); return listening<Apart | null>({ task: 'split', song, dir, words: o.words }, o);
 }
+/** Splits the original recording. Null means that no singer is heard in it. */
+export async function separate(song: string, dir: string, o: Options): Promise<Halves | null> { await identifyAudio(song); return listening<Halves | null>({ task: 'separate', song, dir }, o); }
+/** Makes a song from music that was made again and the two halves of the original. `refused` says why that is not possible. */
+export async function remake(x: Omit<Remaking, 'task' | 'dir'>, dir: string, o: Options): Promise<{ refused: string } | Remade> { await identifyAudio(x.made); return listening<{ refused: string } | Remade>({ task: 'remake', ...x, dir }, o); }
 /** Uses what another program made of the song instead: the music, and the singer if it is there. */
 export const layStems = (x: Omit<Laying, 'task' | 'dir'>, dir: string, o: Options) => listening<Laid>({ task: 'stems', ...x, dir }, o);
 /** `music` is for a whole song instead of a voice: its music alone, so that the singer can be found from the two. */

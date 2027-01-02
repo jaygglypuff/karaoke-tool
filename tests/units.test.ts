@@ -6,7 +6,7 @@ import { mergeLines, parseLyrics, splitLine, timingProblems, toLrc, toSrt, sprea
 import { TEMPLATES, frameSize } from '../src/shared/design.ts';
 import { DesignSchema } from '../src/shared/schema.ts';
 import { paginate } from '../src/shared/karaoke.ts';
-import { grade, type Measured } from '../src/shared/quality.ts';
+import { grade, type Fitting, type Measured } from '../src/shared/quality.ts';
 import type { Line } from '../src/shared/types.ts';
 
 const base: Snapshot = { paused: false, cancelled: false, auto: false, api: true, song: { confirmed: true, candidates: 0, searched: true }, source: true, sourceUrl: false, rights: true, analyzed: true, detailWanted: false, prompt: true, cover: { status: 'ready', approved: true, qc: 'pass' }, making: false, problem: null, wantsVideo: true, lyrics: true, lyricsReviewed: true, synced: true, syncCurrent: true, render: 'none', liveJob: null, failedJob: null };
@@ -27,6 +27,13 @@ test('a version with a singer may be a little shorter or longer, because its wor
   expect(check({ sung: true }, 'duration').status).toBe('pass'); for (const duration of [155, 190, 300]) expect(check({ sung: true, duration }, 'duration').status).toBe('warn'); expect(check({ sung: true, duration: 90 }, 'duration').status).toBe('fail'); expect(check({ duration: 300 }, 'duration').status).toBe('fail');
   expect(check({}, 'instrumental').status).toBe('unknown'); expect(check({ words: 0 }, 'instrumental').status).toBe('pass'); expect(check({ words: 3.4 }, 'instrumental')).toMatchObject({ status: 'warn', detail: expect.stringContaining('3 s') }); expect(check({ words: 0.3 }, 'instrumental').detail).toContain('1 s');
   for (const sung of [true, false]) expect(check({ sung }, 'instrumental')).toMatchObject({ status: 'unknown', detail: expect.stringMatching(/listen/i) }); expect(check({ sung: false }, 'instrumental').detail).not.toMatch(/Requested/); // a file that somebody brought was not requested
+});
+test('music that was made again says how it lies on the recording, and whether the singer fits it', () => {
+  const m: Measured = { duration: 170, expected: 170, errors: 0, integrated: -14, truePeak: -1, flat: 0, gaps: [], endLevel: -60, sung: true, words: 0 }, fit: Fitting = { moved: 0, evened: 0.034, sure: true, short: 0, harmony: 0.95 }, check = (x: Partial<Fitting>, id: string) => grade({ ...m, fit: { ...fit, ...x } }).checks.find((c) => c.id === id)!;
+  expect(check({}, 'timing')).toMatchObject({ label: 'In step with your recording', status: 'pass', detail: expect.stringContaining('34 ms') }); expect(check({ evened: 0.004 }, 'timing').detail).not.toContain('ms'); expect(check({ moved: 0.7 }, 'timing')).toMatchObject({ status: 'pass', detail: expect.stringContaining('0.7 s late') }); expect(check({ moved: -1.25 }, 'timing').detail).toContain('1.3 s early');
+  expect(check({ sure: false }, 'timing')).toMatchObject({ status: 'warn', detail: expect.stringMatching(/listen/i) }); expect(check({ short: 2.2 }, 'timing')).toMatchObject({ status: 'warn', detail: expect.stringContaining('2 s') }); expect(check({ short: 0.4 }, 'timing').status).toBe('pass');
+  expect([1.1, 0.7, 0.69, 0.35, 0.34, -0.2].map((harmony) => check({ harmony }, 'harmony').status)).toEqual(['pass', 'pass', 'warn', 'warn', 'fail', 'fail']); expect(check({ harmony: 0.1 }, 'harmony')).toMatchObject({ label: 'Fits the singer', detail: expect.stringMatching(/out of tune.*generate again/i) }); expect(check({ harmony: null }, 'harmony')).toMatchObject({ status: 'unknown', detail: expect.stringMatching(/listen/i) });
+  expect(grade({ ...m, fit }).verdict).toBe('pass'); expect(grade({ ...m, fit: { ...fit, harmony: 0.1 } }).verdict).toBe('fail'); expect(grade(m).checks.map((c) => c.id)).toEqual(['integrity', 'duration', 'loudness', 'peak', 'clipping', 'silence', 'ending', 'instrumental']);
 });
 test('versions are told apart and close calls are left to a person', () => {
   const f = (title: string, artist: string, version = 'studio', durationSec = 200) => ({ id: title + artist + durationSec, title, artist, version, durationSec, origin: 'x' });
