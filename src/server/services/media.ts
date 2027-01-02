@@ -26,16 +26,16 @@ export { ff as ffmpeg };
 /** Local files only: a crafted media file must not make FFmpeg open network addresses. */
 const SAFE = ['-protocol_whitelist', 'file,pipe,crypto,data'];
 
-export interface Probe { duration: number; format: string; codec: string; sampleRate: number; channels: number; bitRate: number; hasVideo: boolean; width?: number; height?: number; /** The colour formula of the picture, in FFmpeg's words. A file that does not say gets the one that players assume. */ matrix: string }
+export interface Probe { duration: number; format: string; codec: string; sampleRate: number; channels: number; bitRate: number; hasVideo: boolean; /** How many sound tracks there are, and which one to use. */ tracks: number; track: number; width?: number; height?: number; /** The colour formula of the picture, in FFmpeg's words. A file that does not say gets the one that players assume. */ matrix: string }
 export async function probe(file: string): Promise<Probe> {
   let j: any;
   try { j = JSON.parse((await run('ffprobe', ['-v', 'error', ...SAFE, '-show_format', '-show_streams', '-of', 'json', file])).stdout.toString()); }
   catch { throw new UserError('That file could not be read as audio or video. It may be damaged or in an unsupported format.'); }
-  const a = j.streams?.find((s: any) => s.codec_type === 'audio');
+  const sounds = (j.streams ?? []).filter((s: any) => s.codec_type === 'audio'), known = sounds.filter((s: any) => s.codec_name && s.codec_name !== 'unknown'), a = known.find((s: any) => s.disposition?.default) ?? known[0]; // newer phones store spatial sound next to the usual one, and nothing else can read it
   const v = j.streams?.find((s: any) => s.codec_type === 'video' && !s.disposition?.attached_pic);
   return {
     duration: Number(j.format?.duration ?? a?.duration ?? 0), format: j.format?.format_name ?? '', codec: a?.codec_name ?? '', sampleRate: Number(a?.sample_rate ?? 0),
-    channels: a?.channels ?? 0, bitRate: Number(j.format?.bit_rate ?? 0), hasVideo: !!v, width: v?.width, height: v?.height,
+    channels: a?.channels ?? 0, bitRate: Number(j.format?.bit_rate ?? 0), hasVideo: !!v, tracks: sounds.length, track: a?.index ?? -1, width: v?.width, height: v?.height,
     matrix: !v || (v.color_space && v.color_space !== 'unknown') ? 'auto' : Math.min(v.width, v.height) >= 720 ? 'bt709' : 'bt601',
   };
 }
@@ -54,9 +54,9 @@ export async function identifyAudio(file: string, otherwise = NOT_AUDIO): Promis
 
 /** The file itself if it is a sound file. Of a video, or of sound that is wrapped like one, the sound alone as an MP3: without the picture, and without a word about where and when it was filmed. */
 export async function soundOf(file: string): Promise<string> {
-  const p = await probe(file), wrapped = /matroska|webm/.test(p.format); if (!p.hasVideo && !wrapped) return file;
-  if (!wrapped && !/mov|mp4/.test(p.format)) throw new UserError(NOT_A_RECORDING); if (!p.codec) throw new UserError(NO_SOUND); const bad = p.duration ? lengthProblem(p.duration) : null; if (bad) throw new UserError(bad); // before the work, not after it
-  const out = `${file}.mp3`; await ff([...SAFE, '-i', file, '-map', '0:a:0', '-vn', '-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1', '-ac', '2', '-c:a', 'libmp3lame', '-b:a', '320k', '-loglevel', 'error', out]); return out;
+  const p = await probe(file); if (!p.hasVideo && p.tracks < 2 && !/matroska|webm/.test(p.format)) return file;
+  if (!/mov|mp4|matroska|webm/.test(p.format)) throw new UserError(NOT_A_RECORDING); if (!p.codec) throw new UserError(p.tracks ? NOT_A_RECORDING : NO_SOUND); const bad = p.duration ? lengthProblem(p.duration) : null; if (bad) throw new UserError(bad); // before the work, not after it
+  const out = `${file}.mp3`; await ff([...SAFE, '-i', file, '-map', `0:${p.track}`, '-vn', '-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1', '-ac', '2', '-c:a', 'libmp3lame', '-b:a', '320k', '-loglevel', 'error', out]); return out;
 }
 
 /** Interleaved stereo float PCM. */

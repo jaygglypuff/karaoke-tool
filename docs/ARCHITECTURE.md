@@ -176,7 +176,7 @@ Claude agents and a stand-in ACE Music; it needs the `claude` command and uses y
 |---|---|
 | PostgreSQL | IndexedDB (`store.ts`), shared by all tabs |
 | `nextStep()` and the worker | The same `nextStep()` (`rules.ts`) and one worker for all tabs, held by a browser lock (`jobs.ts`). If its tab closes, another one takes over |
-| FFmpeg | Mediabunny and WebCodecs in two web workers (`analysis.worker.ts`, `video.worker.ts`). Of a video given as the recording, `src/shared/unwrap.ts` copies the sound out, without decoding the picture |
+| FFmpeg | Mediabunny and WebCodecs in two web workers (`analysis.worker.ts`, `video.worker.ts`). Of a video given as the recording, `src/shared/unwrap.ts` copies the sound out, without decoding the picture. Newer phones store spatial sound as a second track that other programs cannot read, so both versions take the track that they can |
 | The model that takes the singer out | None. The user adds the files of ACE Music's own split, which `studio.ts` sorts and checks with `take.ts` |
 | The model that hears the words | A smaller one (wav2vec2, 95 MB) in `timer.worker.ts`. Claude does not serve model files as part of a page, so the user downloads it and adds it, once on each device. Its size and checksum are checked. Without it, times are estimated by `sync.ts` |
 | Claude API for arrangements | `claude.sample`, which uses the reader's own plan and asks them first. Without it: the same rule-based arranger |

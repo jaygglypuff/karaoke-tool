@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as lib from 'mediabunny';
 import { unwrap } from '../src/shared/unwrap.ts';
-import { hear, match, probe } from './support/look.ts';
+import { hear, match, PHONES, phoneFile, probe } from './support/look.ts';
 import { makeSong, writeWav } from './support/synth.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'kcs-unwrap-')), at = (n: string) => join(dir, n), song = at('song.wav'), ff = (...a: string[]) => void execFileSync('ffmpeg', ['-v', 'error', '-y', ...a]), PICTURE = ['-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=12'];
@@ -26,6 +26,9 @@ test('the sound of every common kind of video comes out as it was, and at its pl
 test('sound that is only wrapped like a video is taken out too, and a sound file is left alone', async () => {
   ff('-i', song, '-c:a', 'libopus', at('memo.webm')); const b = await take('memo.webm'); writeFileSync(at('memo.out'), Buffer.from(await b!.arrayBuffer())); expect(probe(at('memo.out')).format.format_name).toBe('ogg');
   for (const [name, ...how] of [['a.m4a', '-c:a', 'aac'], ['b.mp3'], ['c.flac']]) { ff('-i', song, ...how, at(name)); expect(await take(name), name).toBeNull(); } expect(await take('song.wav')).toBeNull();
+});
+test('next to spatial sound that nothing else can read, a phone stores the usual sound, and that is taken', async () => {
+  for (const k of PHONES) { phoneFile(k, song, at(k.name)); const b = await take(k.name), out = at(`${k.name}.sound`); expect(b, k.name).not.toBeNull(); writeFileSync(out, Buffer.from(await b!.arrayBuffer())); expect(probe(out).streams.map((x: any) => x.codec_name), k.name).toEqual(['aac']); const { off, like } = match(hear(song), hear(out), 5); expect(Math.abs(off), k.name).toBeLessThan(0.05); expect(like, k.name).toBeGreaterThan(0.97); }
 });
 test('what cannot be used is said at once', async () => {
   ff(...PICTURE, '-t', '20', '-c:v', 'mpeg4', at('mute.mp4')); await expect(take('mute.mp4')).rejects.toThrow(/no sound/i); ff('-f', 'lavfi', '-i', 'color=size=64x64:rate=1', '-f', 'lavfi', '-i', 'anullsrc=r=8000:cl=mono', '-t', '500', '-c:v', 'mpeg4', '-c:a', 'aac', at('long.mp4')); await expect(take('long.mp4')).rejects.toThrow(/9 minutes long/);

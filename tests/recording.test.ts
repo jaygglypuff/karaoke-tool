@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HOST } from './support/agent.ts';
-import { hear, match, probe } from './support/look.ts';
+import { hear, match, PHONES, phoneFile, probe } from './support/look.ts';
 import { makeSong, writeWav } from './support/synth.ts';
 import { Client, RIGHTS, startStudio, type Studio } from './support/studio.ts';
 
@@ -27,6 +27,10 @@ test('the sound of a video becomes the recording: same length, same start, no pi
 test('MOV, WebM and MKV work too, and so does a voice memo that is only wrapped like a video', async () => {
   const all: [string, Buffer][] = [['a.mov', video('a.mov', '-c:v', 'mpeg4', '-c:a', 'pcm_s16le')], ['b.webm', video('b.webm', '-c:v', 'libvpx', '-deadline', 'realtime', '-c:a', 'libopus')], ['c.mkv', video('c.mkv', '-c:v', 'mpeg4', '-c:a', 'ac3')]]; ff('-i', song, '-c:a', 'libopus', at('d.webm')); all.push(['d.webm', readFileSync(at('d.webm'))]);
   for (const [name, b] of all) { const id = await made(name); await add(id, b, name); const { p, info } = await kept(id); expect(p.source.filename, name).toBe(name.replace(/\w+$/, 'mp3')); expect(info.streams).toHaveLength(1); expect(Math.abs(p.source.duration_sec - Number(probe(song).format.duration)), name).toBeLessThan(0.15); }
+});
+
+test('next to spatial sound that nothing else can read, a phone stores the usual sound, and that becomes the recording', async () => {
+  for (const k of PHONES) { const id = await made(k.name); await add(id, phoneFile(k, song, at(k.name)), k.name); const { f, info } = await kept(id); expect(info.streams.map((x: any) => x.codec_name), k.name).toEqual(['mp3']); const { off, like } = match(hear(song), hear(f), 5); expect(Math.abs(off), k.name).toBeLessThan(0.05); expect(like, k.name).toBeGreaterThan(0.97); }
 });
 
 test('a video that cannot be used says why', async () => {
