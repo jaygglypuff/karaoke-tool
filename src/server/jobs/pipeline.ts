@@ -10,9 +10,13 @@ import { nextStep, type Snapshot } from '../../shared/next-step.ts';
 
 export interface ProjectSettings { workflow?: 'arrange' | 'reproduce'; preference?: string; instruction?: string; melodyRole?: 'guide' | 'lead' | 'space'; referenceMode?: 'score' | 'audio'; lossless?: 'flac' | 'wav' | null; wantsVideo?: boolean; detailed?: boolean; sourceUrl?: string; sourceNote?: string; outputFolder?: string; skipIdentify?: boolean }
 
+export const isReproduced = (p: { settings: ProjectSettings } | Row) => p.settings.workflow === 'reproduce';
+/** What everything that would order a cover in some style answers for a song that is re-produced. */
+export const REPRODUCED = "This song is re-produced from its own instrumental. That is done on ACE Music's website, without a style.", notArranged = () => new UserError(REPRODUCED, 409, 'reproduced');
+
 async function snapshot(p: Row, c: Tx): Promise<Snapshot & { researched: boolean; coverRow?: Row }> {
   const s = (await one('SELECT * FROM songs WHERE id=$1', [p.song_id], c))!;
-  const set = p.settings as ProjectSettings, reproduce = set.workflow === 'reproduce';
+  const set = p.settings as ProjectSettings, reproduce = isReproduced(p);
   const an = p.source_asset_id ? await one('SELECT detailed IS NOT NULL AS detailed FROM analyses WHERE asset_id=$1', [p.source_asset_id], c) : undefined;
   const cover = p.cover_id ? await one('SELECT * FROM covers WHERE id=$1', [p.cover_id], c) : undefined;
   const ly = await one('SELECT version, reviewed FROM lyrics WHERE project_id=$1', [p.id], c);
@@ -102,7 +106,7 @@ export interface Stems { music: { asset: string; late: number }; voice?: { asset
 export interface Delivery { url?: string; assetId?: string; lyricsUrl?: string; stems?: Stems }
 /** Takes covers made outside the studio. Each becomes a version; an approved one stays in use until the user picks another. */
 export async function importCovers(p: Row, items: Delivery[]): Promise<{ versions: number[] }> {
-  if (!p.source_asset_id || !p.rights) throw new UserError('Add a recording and confirm your rights first.'); if (!p.prompt_id) throw new UserError('This song is still being analyzed. Try again in a minute.');
+  if (!p.source_asset_id || !p.rights) throw new UserError('Add a recording and confirm your rights first.'); if (!p.prompt_id) throw isReproduced(p) ? notArranged() : new UserError('This song is still being analyzed. Try again in a minute.');
   const bare = (u: string) => u.split('?')[0], versions = await tx(async (c) => {
     await lock(p.id, c); const now = (await one('SELECT * FROM projects WHERE id=$1', [p.id], c))!, current = now.cover_id ? await one('SELECT * FROM covers WHERE id=$1', [now.cover_id], c) : undefined;
     const had = await q(`SELECT version_no, import FROM covers WHERE project_id=$1 AND origin='import' AND status<>'failed'`, [p.id], c), out: number[] = []; let first: string | null = null;

@@ -13,7 +13,7 @@ import { extOf, openRead, sizeCap, withTemp } from '../services/storage.ts';
 import { norm } from '../services/discovery.ts';
 import { takeFiles } from '../services/intake.ts';
 import { handOut, stillThere, workGoesWell } from '../jobs/auto.ts';
-import { importCovers } from '../jobs/pipeline.ts';
+import { importCovers, isReproduced, notArranged, REPRODUCED } from '../jobs/pipeline.ts';
 import { DEFAULT_EXCLUSIONS } from '../../shared/arrange.ts';
 import { STYLE_ROOM, sungStyle } from '../../shared/style.ts';
 import { safeName, songName } from '../../shared/names.ts';
@@ -73,7 +73,7 @@ export async function mcpRoutes(app: FastifyInstance) {
     const about = (p: any) => {
       const pr = p.prompts.find((x: any) => x.id === p.prompt_id), r = p.source && p.analyses[p.source.id]?.report, s = p.song, ly = p.lyrics;
       return {
-        id: p.id, title: s.title, artist: s.artist, version: s.version, status: p.status, note: p.status_note, details: { album: s.album, year: s.year, genre: s.genre, songwriters: s.writers, about: s.about, links: s.links.length ? s.links : undefined },
+        id: p.id, title: s.title, artist: s.artist, version: s.version, status: p.status, note: p.status_note, way: isReproduced(p) ? `${REPRODUCED} The user does it on the song's page, so make no cover of it.` : undefined, details: { album: s.album, year: s.year, genre: s.genre, songwriters: s.writers, about: s.about, links: s.links.length ? s.links : undefined },
         lyrics: ly ? (ly.reviewed ? 'checked by the user' : 'filled in, still to be checked by the user') : 'none yet: they come along with the sung cover', arrangement: pr && { name: pr.name, style: pr.caption, avoid: pr.exclusions },
         measured: r && { length_seconds: Math.round(r.durationSec), tempo_bpm: r.tempo, key: r.key, feel: r.feel, mood: r.mood, chord_progression: r.progression, sections: r.sections.map((x: any) => ({ part: x.label, from: Math.round(x.start), to: Math.round(x.end) })) },
         versions_so_far: p.covers.map((c: any) => ({ version: c.version_no, status: c.status, done: c.status === 'splitting' ? `${Math.round(100 * (p.jobs.find((j: any) => j.cover_id === c.id)?.progress ?? 0))} %` : undefined, sung: c.status === 'ready' ? !!c.sung_asset_id : undefined, approved: !!c.approved_at, error: c.error })), page: page(p.id),
@@ -116,7 +116,7 @@ export async function mcpRoutes(app: FastifyInstance) {
       const r = await api('POST', `/api/projects/${i.id}/covers/release`, { problem: i.problem, stop: i.stop }); return { reported: true, next: r.stopped ? 'Stop here. The user sees the reason in the studio and decides when to go on.' : undefined, page: page(i.id) };
     });
     tool('save_arrangement', 'Save an arrangement', false, 'Replace the arrangement of a song with one you wrote for it. Use it when the user asks for another style, or asks you to write the arrangements. In English: genre, tempo and key, four to seven real instruments and what each one plays, how it opens, builds and ends, that it is played live by session musicians, and a professional studio mix. Nothing about the singer, and no artist names.', z.object({ id, name: z.string().min(1).max(80).describe('Short name, such as Late-night piano trio'), style: z.string().min(20).max(900).describe(`Best under ${STYLE_ROOM} characters: ACE Music reads 1000, with the singer and what to avoid`), avoid: z.string().max(300).default(DEFAULT_EXCLUSIONS) }), async (i) => {
-      const p = await api('GET', `/api/projects/${i.id}`); if (!p.prompt_id) throw new UserError('This song is still being analyzed. Try again in a minute.');
+      const p = await api('GET', `/api/projects/${i.id}`); if (!p.prompt_id) throw isReproduced(p) ? notArranged() : new UserError('This song is still being analyzed. Try again in a minute.');
       await api('PUT', `/api/projects/${i.id}/prompts/${p.prompt_id}`, { name: i.name, caption: i.style, exclusions: i.avoid, referenceMode: 'score', author: 'claude' }); return { saved: true };
     });
     tool('save_details', 'Save what is known about a song', false, 'Fill in or correct the title, the singer, the album, the year, the genre, the songwriters, and a sentence or two about the song. They appear on its title screen and in the text of a post. Look the song up on the web first if you can, and give the pages you used as links. Leave out what you are not sure of. No lyrics.', z.object({ id, title: z.string().min(1).max(200).optional(), artist: z.string().max(200).optional().describe('Who the song is known by'), album: z.string().max(200).optional(), year: z.number().int().optional().describe('Of the first release'), version: z.string().max(100).optional().describe('live, acoustic, remix…'), genre: z.string().max(80).optional(), songwriters: z.string().max(300).optional().describe('Music and words, separated by commas'), about: z.string().max(1000).optional(), links: z.array(z.string().max(500)).max(10).optional() }), async ({ id: x, songwriters, ...i }) => {

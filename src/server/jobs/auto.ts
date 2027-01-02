@@ -1,7 +1,7 @@
 /** Claude works without being asked. When there is something to do, the studio starts a task in the user's own Claude account; that chat then fetches its work here, one piece at a time. */
 import { one, q, tx, type Row, type Tx } from '../db.ts';
 import { audit, emit, notify, seal, unseal, usage, UserError } from '../util.ts';
-import { releaseCover, startCover } from './pipeline.ts';
+import { isReproduced, notArranged, releaseCover, startCover } from './pipeline.ts';
 
 /** What the task in Claude is told. It stays the same for good: what to do with a song is said by the studio, song by song. */
 export const PROMPT = `Work through what is waiting in my Karaoke Cover Studio. Nobody reads along while you work, so do not ask me anything.
@@ -42,7 +42,7 @@ export async function goOn(userId: string) { await q(`UPDATE claude_work SET try
 export async function askClaude(p: Row, what: 'cover' | 'research' | 'nothing') {
   if (what === 'nothing') await q('UPDATE projects SET ask_cover_at=NULL, ask_research_at=NULL WHERE id=$1', [p.id]);
   else {
-    await needKey(p.user_id); if (p.making_until && +p.making_until > Date.now()) throw new UserError('Claude is working on this song already.', 409, 'busy');
+    if (what === 'cover' && isReproduced(p)) throw notArranged(); await needKey(p.user_id); if (p.making_until && +p.making_until > Date.now()) throw new UserError('Claude is working on this song already.', 409, 'busy');
     if (what === 'research') await q('UPDATE projects SET ask_research_at=now() WHERE id=$1', [p.id]);
     else { if (!p.source_asset_id || !p.rights) throw new UserError('Add a recording and confirm your rights first.'); if (!p.prompt_id) throw new UserError('This song is still being analyzed. Try again in a minute.'); if (p.paused || p.cancelled) throw new UserError('Resume this song first.'); await releaseCover(p.id); await q('UPDATE projects SET ask_cover_at=now() WHERE id=$1', [p.id]); }
     await q('UPDATE claude_work SET next_at=now(), note=NULL WHERE user_id=$1 AND problem IS NULL', [p.user_id]); await audit(p.user_id, `claude.asked_${what}`, p.id);
@@ -53,7 +53,7 @@ export async function askClaude(p: Row, what: 'cover' | 'research' | 'nothing') 
 // ---- what there is to do ----
 /** When songs were taken without being asked for, in the last 24 hours. The newest comes first. */
 const today = async (userId: string, c?: Tx): Promise<number[]> => (await q(`SELECT created_at FROM usage_events WHERE user_id=$1 AND kind='claude_auto' AND created_at>now()-interval '24 hours' ORDER BY created_at DESC`, [userId], c)).map((x) => +x.created_at);
-const MAKEABLE = `NOT p.archived AND NOT p.paused AND NOT p.cancelled AND p.source_asset_id IS NOT NULL AND p.rights IS NOT NULL AND p.prompt_id IS NOT NULL AND (p.making_until IS NULL OR p.making_until<now())`;
+const MAKEABLE = `NOT p.archived AND NOT p.paused AND NOT p.cancelled AND p.source_asset_id IS NOT NULL AND p.rights IS NOT NULL AND p.prompt_id IS NOT NULL AND p.settings->>'workflow' IS DISTINCT FROM 'reproduce' AND (p.making_until IS NULL OR p.making_until<now())`;
 /** Songs that wait for their first cover, and that no chat has given up. */
 const WAITING = `p.status='awaiting_cover' AND p.maker_note IS NULL AND NOT EXISTS (SELECT 1 FROM covers c WHERE c.project_id=p.id)`;
 /** True for a song that Claude makes without the user doing anything more. */

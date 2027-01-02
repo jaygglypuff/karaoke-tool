@@ -64,7 +64,7 @@ describe('what ACE Music gives back', () => {
   });
   test('never takes the place of a version that was approved, however good it is. The same file again is the version it made before', async () => {
     const first = await version(two, 1); await c.post(`/api/projects/${two}/covers/${first.id}/approve`); const again = made({ late: () => 0.1 }); expect(await send(two, [['three.mp3', again]])).toEqual({ versions: [3] }); await settled(two, 3); expect((await c.project(two)).cover_id).toBe(first.id);
-    expect(await send(two, [['copy of three.mp3', again]])).toEqual({ versions: [3] }); expect((await c.project(two)).covers).toHaveLength(3); expect(await count(`assets WHERE project_id=$1 AND kind='import'`, two)).toBe(0);
+    await expect(send(two, [['copy of three.mp3', again]])).rejects.toThrow('This file is version 3 already.'); expect((await c.project(two)).covers).toHaveLength(3); expect(await count(`assets WHERE project_id=$1 AND kind='import'`, two)).toBe(0);
   });
   test('may be of no use: then the song says why, and waits for another file', async () => {
     const id = await song('Wrong File'); await send(id, [['mine.wav', wav(A.music)]]); await settled(id, 1, 'failed'); let p = await c.reach(id, 'awaiting_instrumental'); expect(p.status_note).toMatch(/your own recording again/); expect((await c.get('/api/notifications')).items[0]).toMatchObject({ title: 'The new music could not be used · Test Artist - Wrong File', body: p.status_note }); await send(id, [['new.mp3', made()]]); p = await c.reach(id, 'awaiting_review'); expect(p.covers.find((x: any) => x.id === p.cover_id).version_no).toBe(2);
