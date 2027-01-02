@@ -6,10 +6,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { integratedLoudness } from '../src/shared/measure.ts';
 import { compareTakes } from '../src/shared/take.ts';
-import { play, score, type Way } from './support/band.ts';
+import { play, score, session } from './support/band.ts';
 import { phrase, type Sung } from './support/singer.ts';
 import { writeWav } from './support/synth.ts';
-import { sungSong, tinyModels } from './support/tiny-models.ts';
+import { tinyModels } from './support/tiny-models.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'kcs-remake-')); process.env.MODELS_DIR = tinyModels(join(dir, 'models')); process.env.DATA_DIR = join(dir, 'data');
 const { remake, separate } = await import('../src/server/services/voice.ts');
@@ -22,7 +22,7 @@ const mp3 = (wav: string) => { const f = wav.replace(/\.wav$/, '.mp3'); execFile
 const times = (x: Float32Array, k: number) => x.map((v) => v * k), sum = (a: Float32Array, b: Float32Array) => a.map((v, i) => v + (b[i] ?? 0)), loud = (file: string) => integratedLoudness([pcm(file), pcm(file, RATE, 1)], RATE);
 /** How loud one tone is, in dB. */
 const tone = (x: Float32Array, hz: number, from: number, to: number) => { let a = 0, b = 0; for (let i = Math.round(from * RATE); i < to * RATE; i++) { a += x[i] * Math.sin((2 * Math.PI * hz * i) / RATE); b += x[i] * Math.cos((2 * Math.PI * hz * i) / RATE); } return 20 * Math.log10((2 * Math.hypot(a, b)) / ((to - from) * RATE) + 1e-9); }, sung = (x: Float32Array) => tone(x, 1000 + 100 * 12, 7.52, 7.56); // the letter m of "moving"
-const notes = score(3, { seconds: 41 }), band = (o: Way = {}) => times(play(notes, { low: true, rate: RATE, ...o }), 0.35), music = band(), SECONDS = music.length / RATE, singer = sungSong(SECONDS, WORDS, { music: 0 }).L, song = save('song.wav', sum(music, singer));
+const { band, music, singer, seconds: SECONDS, song: whole } = session(WORDS), song = save('song.wav', whole);
 
 describe('splitting a recording', () => {
   test('gives the music and the singer in full quality, and together they are the recording', async () => {
@@ -49,7 +49,7 @@ describe('music that was made again', () => {
     ['music with a voice in it', () => sum(band({ again: true }), singer), /Somebody sings in this file for about \d+ s.*music only/], ['music that ends too soon', () => band({ again: true }).slice(0, 30 * RATE), /ends 1[01] s before your recording does.*Generate again/], ['music without its beginning', () => band({ again: true }).slice(4.4 * RATE), /starts 4 s after your recording does/],
   ])('is turned away if it is %s', async (_, x, why) => { const r = await make(mp3(save(`no${++n}.wav`, x()))); expect('refused' in r && r.refused).toMatch(why); });
   test('is turned away if nobody could tell where it starts', async () => {
-    const loop = score(4, { loop: true, seconds: 41 }), at = (o: Way) => times(play(loop, { low: true, rate: RATE, ...o }), 0.35), r = (await separate(save('loop.wav', sum(at({}), singer)), fresh(), { signal: never }))!, x = await remake({ ...r, made: mp3(save('cut.wav', at({ again: true }).slice(1.1 * RATE))) }, fresh(), { signal: never }); expect('refused' in x && x.refused).toMatch(/not clear where this file starts.*repeats.*without cutting/);
+    const same = session(WORDS, { seed: 4, loop: true }), r = (await separate(save('loop.wav', same.song), fresh(), { signal: never }))!, x = await remake({ ...r, made: mp3(save('cut.wav', same.band({ again: true }).slice(1.1 * RATE))) }, fresh(), { signal: never }); expect('refused' in x && x.refused).toMatch(/not clear where this file starts.*repeats.*without cutting/);
   });
   test('stops at once when it is called off', async () => { const p = await parts(), stop = new AbortController(), t0 = Date.now(), r = remake({ made: save('stop.wav', band({ again: true })), ...p }, fresh(), { signal: stop.signal }); setTimeout(() => stop.abort(), 150); await expect(r).rejects.toThrow(/stopped/i); expect(Date.now() - t0).toBeLessThan(2000); });
 });

@@ -1,4 +1,7 @@
 /** A band that plays from a drawn score, so that the same notes can be played again: later, unevenly, in another key or on other instruments. */
+import type { Sung } from './singer.ts';
+import { sungSong } from './tiny-models.ts';
+
 const hz = (m: number) => 440 * 2 ** ((m - 69) / 12), dice = (seed: number) => () => (seed = (seed * 16807) % 2147483647) / 2147483647;
 export interface Note { t: number; kind: 'kick' | 'snare' | 'hat' | 'bass' | 'chord' | 'tune' | 'voice'; midi: number; long: number; loud: number }
 /** What a band plays, drawn by `seed`. No two bars are alike, unless it is a `loop`. */
@@ -29,4 +32,10 @@ export function play(notes: Note[], { late = () => 0, again = false, up = 0, ski
     }
   }
   return x;
+}
+
+/** A recording for the tiny models: its band stays below 800 Hz, and its singer sings every letter as a tone above that. With `again`, `band` gives the same music as others would play it. */
+export function session(words: Sung[], { seed = 3, bpm = 96, seconds = 41, loop = false } = {}) {
+  const notes = score(seed, { seconds, bpm, loop }), band = (o: Way = {}) => play(notes, { low: true, rate: 44100, ...o }).map((v) => v * 0.35), music = band(), length = music.length / 44100, singer = sungSong(length, words, { music: 0 }).L;
+  return { seconds: length, band, music, singer, song: music.map((v, i) => v + singer[i]) };
 }

@@ -46,4 +46,6 @@ export function grade(m: Measured): Qc {
   return { verdict: worst(checks), checks, loudness: m.integrated, truePeak: m.truePeak, duration: m.duration };
 }
 export const unreadable = (why: string): Qc => ({ verdict: 'fail', checks: [{ id: 'integrity', label: 'File integrity', status: 'fail', detail: why }] });
+/** Whether one verdict is better than another. */
+export const better = (a: Qc['verdict'], b: Qc['verdict']) => { const order = ['pass', 'warn', 'fail']; return order.indexOf(a) < order.indexOf(b); };
 export const worst = (checks: QcCheck[]): Qc['verdict'] => (checks.some((c) => c.status === 'fail') ? 'fail' : checks.some((c) => c.status === 'warn') ? 'warn' : 'pass');

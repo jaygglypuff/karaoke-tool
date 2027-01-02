@@ -64,7 +64,7 @@ async function onChange(p: Row, st: Status, note: string | undefined, problem: s
   const ready = st === 'awaiting_cover' && !problem ? (await one(`SELECT count(*)::int n FROM projects WHERE user_id=$1 AND status='awaiting_cover' AND NOT archived`, [p.user_id], c))!.n : 0;
   if (ready > 1) { // one line for all of them, not one for each
     await c.query(`DELETE FROM notifications WHERE user_id=$1 AND kind='awaiting_cover' AND read_at IS NULL`, [p.user_id]); await notify(p.user_id, st, `${ready} songs are ready for Claude`, 'Ask Claude to make the covers that are waiting.', null, c);
-  } else if (SAY[st] && (st === 'completed' || NEEDS_YOU.includes(st))) await notify(p.user_id, st, `${SAY[st]} · ${p.name}`, note, p.id, c);
+  } else if (SAY[st] && (st === 'completed' || NEEDS_YOU.includes(st))) await notify(p.user_id, st, `${st === 'awaiting_instrumental' && problem ? 'The new music could not be used' : SAY[st]} · ${p.name}`, note, p.id, c);
   if (st === 'completed') for (const k of await q(`SELECT id FROM connections WHERE user_id=$1 AND is_default AND status='connected' AND provider IN ('google-drive','dropbox','onedrive','s3')`, [p.user_id], c))
     await enqueue({ type: 'cloud', userId: p.user_id, projectId: p.id, payload: { connectionId: k.id }, dedupe: `cloud:${p.id}:${k.id}` }, c);
 }
@@ -130,7 +130,7 @@ const dropStems = async (cv: Row, c: Tx) => { const s = cv.import?.stems as Stem
 export const fillWords = (cv: Row, c?: Tx) => q(`INSERT INTO lyrics (project_id,body,source,reviewed) SELECT $1::uuid,$2::text,'sung',false WHERE $2<>''
   ON CONFLICT (project_id) DO UPDATE SET body=$2, source='sung', rights_note=NULL, version=lyrics.version+1, updated_at=now() WHERE NOT lyrics.reviewed AND lyrics.body<>$2 AND EXISTS (SELECT 1 FROM projects WHERE id=$1 AND cover_id=$3)`, [cv.project_id, cv.words ?? '', cv.id], c);
 /** A version that failed goes on from where it stopped: what was fetched is not fetched again. */
-export const restartCover = (cv: Row) => update('covers', cv.id, { status: cv.sung_asset_id || (cv.import?.stems && !cv.import.assetId && !cv.import.url) ? 'splitting' : 'queued', error: null });
+export const restartCover = (cv: Row) => update('covers', cv.id, { status: cv.origin === 'reproduced' ? 'fitting' : cv.sung_asset_id || (cv.import?.stems && !cv.import.assetId && !cv.import.url) ? 'splitting' : 'queued', error: null });
 export async function approveCover(coverId: string, by: string, c?: Tx) {
   await q('UPDATE covers SET approved_at=now(), approved_by=$2 WHERE id=$1 AND approved_at IS NULL', [coverId, by], c);
 }
@@ -155,6 +155,8 @@ export async function startVideo(p: Row, kind: 'full' | 'preview'): Promise<stri
 }
 /** The same for many songs: one that is not ready is left out. */
 export const tryVideo = (p: Row) => startVideo(p, 'full').then(() => true, (e) => { if (e instanceof UserError) return false; throw e; });
+/** A version cannot be used. The song goes on with another one, if there is one. */
+export const goOnWithAnother = (projectId: string, coverId: string, c?: Tx) => q(`UPDATE projects SET cover_id=x.id FROM (SELECT id FROM covers WHERE project_id=$1 AND status<>'failed' ORDER BY status='ready' DESC, version_no LIMIT 1) x WHERE projects.id=$1 AND projects.cover_id=$2`, [projectId, coverId], c);
 /** Called when a pipeline job has failed for good. */
 export async function onJobFailed(job: Row, error: string) {
   if (job.payload.coverId) {
@@ -163,9 +165,9 @@ export async function onJobFailed(job: Row, error: string) {
       const { stems: _s, ...rest } = cv.import ?? {}; await dropStems(cv, c); await update('covers', cv.id, { status: 'ready', import: rest }, c); await notify(job.user_id, 'task_failed', `The files for version ${cv.version_no} could not be used`, error, job.project_id, c); return cv;
     }));
     const cv = !kept && (await one(`UPDATE covers SET status='failed', error=$2 WHERE id=$1 AND status<>'ready' RETURNING origin`, [job.payload.coverId, error]));
-    if (kept || (cv && (cv.origin === 'import' || job.type === 'split'))) { // the version carries the error; the song itself goes on with another delivered file, if there is one
+    if (kept || (cv && (cv.origin === 'import' || job.type === 'split' || job.type === 'fit'))) { // the version carries the error
       await q(`UPDATE jobs SET status='dismissed' WHERE id=$1 AND status='failed'`, [job.id]);
-      await q(`UPDATE projects SET cover_id=x.id FROM (SELECT id FROM covers WHERE project_id=$1 AND status<>'failed' ORDER BY status='ready' DESC, version_no LIMIT 1) x WHERE projects.id=$1 AND projects.cover_id=$2`, [job.project_id, job.payload.coverId]);
+      await goOnWithAnother(job.project_id, job.payload.coverId);
     }
   }
   if (job.payload.renderId) await q(`UPDATE renders SET status='failed', error=$2 WHERE id=$1`, [job.payload.renderId, error]);
@@ -175,7 +177,7 @@ export async function onJobFailed(job: Row, error: string) {
 /** Failed work starts again from the stage that failed. Anything already finished is kept. */
 export async function retry(p: Row) {
   const cv = p.cover_id ? await one('SELECT * FROM covers WHERE id=$1', [p.cover_id]) : undefined;
-  if (cv?.status === 'failed') {
+  if (cv?.status === 'failed' && (cv.origin !== 'reproduced' || cv.import.assetId)) { // a file that could not be used is not there any more
     const t = await one(`SELECT status FROM ace_tasks WHERE purpose='cover' AND ref_id=$1 ORDER BY created_at DESC LIMIT 1`, [cv.id]);
     if (t?.status === 'failed') await tx((c) => newCover(p, cv.prompt_id, c)); else await restartCover(cv);
   }
