@@ -10,6 +10,7 @@ import { one, q } from '../db.ts';
 import { audit, UserError } from '../util.ts';
 import { LINK_MINUTES, makeLink, readLink } from '../services/links.ts';
 import { extOf, openRead, sizeCap, withTemp } from '../services/storage.ts';
+import { norm } from '../services/discovery.ts';
 import { takeFiles } from '../services/intake.ts';
 import { handOut, stillThere, workGoesWell } from '../jobs/auto.ts';
 import { importCovers } from '../jobs/pipeline.ts';
@@ -79,6 +80,12 @@ export async function mcpRoutes(app: FastifyInstance) {
       };
     };
 
+    /** Another song of the same name that still waits for its cover. Most likely that one is meant, not the one that is finished. */
+    const twin = async (p: any) => {
+      const plain = (t: string) => norm(t.replace(/\s+[-–—]\s+(?:karaoke|instrumental)\b.*$/i, '')), name = plain(p.song.title), word = p.song.title.match(/[\p{L}\p{N}]+/u)?.[0]; if (!name || !word) return;
+      const x = (await api('GET', `/api/projects?sort=queue&limit=500&status=awaiting_cover&q=${encodeURIComponent(word)}`)).items.find((y: any) => y.id !== p.id && plain(y.title) === name && norm(y.artist) === norm(p.song.artist)); return x && { id: x.id as string, title: x.title as string, page: page(x.id) };
+    };
+
     /** Everything a chat needs to make one cover. The link to the recording works for a while, so it is made here and nowhere else. */
     const orders = async (p: any) => {
       await audit(userId, 'recording.linked', p.id);
@@ -92,13 +99,13 @@ export async function mcpRoutes(app: FastifyInstance) {
 
     tool('list_songs', 'List songs', true, 'Songs in the studio with their status. By default only those waiting for a cover. Also use it to check what happened after a delivery.', z.object({ status: z.enum(['waiting_for_cover', 'all', ...STATUSES]).default('waiting_for_cover'), search: z.string().max(200).optional().describe('Part of a title or artist'), offset: z.number().int().min(0).default(0) }), async (i) => {
       const st = i.status === 'waiting_for_cover' ? (i.search ? '' : 'awaiting_cover') : i.status === 'all' ? '' : i.status, x = await api('GET', `/api/projects?sort=queue&limit=50&offset=${i.offset}&q=${encodeURIComponent(i.search ?? '')}${st ? `&status=${st}` : ''}`);
-      return { total: x.total, showing: x.items.length, offset: i.offset, notice: await asleep(), songs: x.items.map((p: any) => ({ id: p.id, title: p.title, artist: p.artist, version: p.version, status: p.status, note: p.job?.message ?? p.status_note, page: page(p.id) })), next: x.items.some((p: any) => p.status === 'awaiting_cover') ? `Making a cover needs the tools of the ACE Music connector in this same chat. If you do not have them, start nothing, and tell the user to add the connector: ${ADD_ACE}. If you have them, call start_cover with the song's id. Each song costs about 4 ACE Music credits: for more than one, tell the user the number of songs and credits first, and wait for a yes.` : undefined };
+      return { total: x.total, showing: x.items.length, offset: i.offset, notice: await asleep(), songs: x.items.map((p: any) => ({ id: p.id, title: p.title, artist: p.artist, version: p.version, status: p.status, note: p.job?.message ?? p.status_note, page: page(p.id) })), next: x.items.some((p: any) => p.status === 'awaiting_cover') ? `Making a cover needs the tools of the ACE Music connector in this same chat. If you do not have them, start nothing, and tell the user to add the connector: ${ADD_ACE}. If you have them, call start_cover with the song's id. Each song costs about 4 ACE Music credits: for more than one, tell the user the number of songs and credits first, and wait for a yes.${i.search && x.items.some((p: any) => p.status !== 'awaiting_cover') ? ' Several songs match. Take the one that waits for a cover (awaiting_cover), unless the user wants another version of a finished one.' : ''}` : undefined };
     });
     tool('get_song', 'Read about a song', true, 'The arrangement, measurements and versions of one song. It starts nothing. Use start_cover when you are about to make the cover.', z.object({ id }), async (i) => about(await api('GET', `/api/projects/${i.id}`)));
     tool('start_cover', 'Start making a cover', false, `Only for a chat that also has the ACE Music connector. Takes a song for this chat, so that no other chat makes it too, and returns what is needed: arrangement, measurements, and a link to the recording that works for ${LINK_MINUTES / 60} hours. The song becomes free again after 30 minutes without a delivery.`, z.object({ id, again: z.boolean().default(false).describe('Only if this same chat took the song before, or the user asked for another version of a song that already has one') }), async (i) => {
-      const r = await api('POST', `/api/projects/${i.id}/covers/start`, { again: i.again }), p = await api('GET', `/api/projects/${i.id}`);
-      if (!r.started) return { started: false, id: p.id, title: p.song.title, why: r.why === 'taken' ? `Another Claude chat took this song ${r.minutes ? `${r.minutes} min` : 'less than a minute'} ago and may be spending credits on it. Leave it and go on with the next one.` : 'This song already has a cover. Leave it, unless the user asked for another version.', page: page(p.id) };
-      return orders(p);
+      const r = await api('POST', `/api/projects/${i.id}/covers/start`, { again: i.again }), p = await api('GET', `/api/projects/${i.id}`), other = p.covers.some((x: any) => x.status !== 'failed') ? await twin(p) : undefined;
+      if (!r.started) return { started: false, id: p.id, title: p.song.title, why: r.why === 'taken' ? `Another Claude chat took this song ${r.minutes ? `${r.minutes} min` : 'less than a minute'} ago and may be spending credits on it. Leave it and go on with the next one.` : other ? 'This song already has a cover, and another song of the same name waits for its first one. Call start_cover with the id in take_instead, unless the user asked for another version of this one.' : 'This song already has a cover. Leave it, unless the user asked for another version.', take_instead: r.why === 'made' ? other : undefined, page: page(p.id) };
+      return { ...(await orders(p)), notice: other && `Another song of the same name waits for its first cover: id ${other.id}. If the user meant that one, call report_problem for this one and start_cover for that one, before you make anything.` };
     });
     tool('next_task', 'Fetch the next piece of work', false, 'Only for a chat that was started to work through the studio by itself, or that the user asks to do that. Gives one piece of work with exact steps: a song to research, or a cover to make. The user has agreed to it in the studio, credits included. Do it, then call this again, until it says that nothing is left.', z.object({ ace_music: z.boolean().describe('Whether this chat has the tools of the ACE Music connector, such as create_song') }), async (i) => {
       const t = await handOut(userId, i.ace_music), THEN = 'Then call next_task for the next piece of work. Write no words of the song in the chat.'; if (!t.what) return { task: null, next: t.next, notice: await asleep() }; const p = await api('GET', `/api/projects/${t.id}`);

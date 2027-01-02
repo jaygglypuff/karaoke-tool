@@ -69,6 +69,15 @@ test('lyrics are timed to the delivered cover, and a later version does not repl
   await c.upload(`/api/projects/${id}/covers/import`, readFileSync(join(s.dir, 'c.mp3')), 'by hand.mp3'); await until('version 4', async () => (await c.project(id)).covers[0].version_no === 4 && (await c.project(id)).covers[0].status === 'ready');
 });
 
+test('a finished song does not take the place of a new one with the same name', async () => {
+  const old = await c.project(id); await c.patch(`/api/projects/${id}/song`, { title: 'River Song - Karaoke Cover' }); const fresh = (await c.post('/api/projects', { song: { title: 'River Song', artist: 'Test Artist' }, confirmed: true, rights: RIGHTS })).id; await c.upload(`/api/projects/${fresh}/source`, wav, 'my song.wav'); await c.reach(fresh, 'awaiting_cover');
+  const found = await use('list_songs', { search: 'river song' }); expect(found.songs.map((x: any) => x.id).sort()).toEqual([id, fresh].sort()); expect(found.next).toMatch(/waits for a cover.*unless the user/s); expect((await use('list_songs')).next).not.toMatch(/Several songs/); // only the waiting one is in that list
+  const r = await use('start_cover', { id }); expect(r.started).toBe(false); expect(r.why).toMatch(/another song of the same name waits/i); expect(r.take_instead).toMatchObject({ id: fresh, title: 'River Song' }); expect((await c.project(fresh)).making_until).toBeNull(); // told, not taken
+  const again = await use('start_cover', { id, again: true }); expect(again.started).toBe(true); expect(again.notice).toMatch(/same name waits/); expect(again.notice).toContain(fresh); await use('report_problem', { id, problem: 'It was the wrong song.' });
+  const right = await use('start_cover', { id: fresh }); expect(right).toMatchObject({ started: true, id: fresh }); expect(right.notice).toBeUndefined(); await use('report_problem', { id: fresh, problem: 'Only a test.' }); await c.call('DELETE', `/api/projects/${fresh}`);
+  const alone = await use('start_cover', { id }); expect(alone.why).toMatch(/already has a cover. Leave it/); expect(alone.take_instead).toBeUndefined(); await c.patch(`/api/projects/${id}/song`, { title: old.song.title });
+});
+
 test('a sung cover: its words come along, its recording is uploaded only once, and nobody waits for the singer to be taken out', async () => {
   const { id: x } = await c.post('/api/projects', { song: { title: 'Golden Rivers', artist: 'Test Artist' }, confirmed: true, rights: RIGHTS }); await c.upload(`/api/projects/${x}/source`, wav, 'c.wav'); await c.reach(x, 'awaiting_cover'); await use('start_cover', { id: x });
   const d = await use('deliver_cover', { id: x, audio_urls: [`${HOST}/sung.wav`], lyrics_url: `${HOST}/sung.mp3`, upload_id: 'so_0123456789abcdef' }); expect(d.versions).toMatchObject([{ version: 1, status: 'splitting', seconds: 40 }]); expect(d.next).toMatch(/takes the singer out/); expect(d.next).toMatch(/do not have to wait/i);

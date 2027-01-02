@@ -13,7 +13,8 @@ beforeAll(async () => {
   s = await startStudio({ PAID_APIS: 'off' }); s.startWorker(); s.net.claude.token = TOKEN; c = s.client(); await c.register(); claude = await chat(s.url, await signIn(c));
   const song = makeSong({ bpm: 120, lead: 'voice', short: true }), f = join(s.dir, 'song.wav'); writeWav(f, song.L, song.R); const wav = readFileSync(f);
   const cover = makeSong({ bpm: 120, stretch: 1.02, offset: 0.6, lead: 'keys', short: true }); writeWav(join(s.dir, 'c.wav'), cover.L, cover.R); for (let i = 0; i < 20; i++) s.net.files.set(`/93.184.216.34/${i}.wav`, [readFileSync(join(s.dir, 'c.wav')), 'audio/wav']);
-  ids = await Promise.all(NAMES.map(async (title) => { const { id } = await c.post('/api/projects', { song: { title, artist: 'Test Artist' }, confirmed: true, rights: RIGHTS }); await c.upload(`/api/projects/${id}/source`, wav, 'a.wav'); await c.reach(id, 'awaiting_cover'); await act(id, 'pause'); return id as string; }));
+  const made: string[] = []; for (const title of NAMES) made.push((await c.post('/api/projects', { song: { title, artist: 'Test Artist' }, confirmed: true, rights: RIGHTS })).id); // one after the other: the queue goes by the order in which they came
+  ids = await Promise.all(made.map(async (id) => { await c.upload(`/api/projects/${id}/source`, wav, 'a.wav'); await c.reach(id, 'awaiting_cover'); await act(id, 'pause'); return id; }));
 }, 90_000);
 afterAll(async () => { await s?.stop(); });
 const act = (id: string, action: string) => c.post('/api/projects/actions', { ids: [id], action }), song = (title: string) => ids[NAMES.indexOf(title)], ready = async (title: string) => { await act(song(title), 'resume'); await c.reach(song(title), 'awaiting_cover'); return song(title); };

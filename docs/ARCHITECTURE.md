@@ -145,6 +145,22 @@ How chats and workers share the work:
 - **Nothing expires in the queue.** Delivered links are fetched at once, also for a paused song.
 - Claude apps may shorten or hide a connector's instructions, so each tool's answer also says what comes next.
 
+Claude can also start without the user. `jobs/auto.ts` calls a task in the user's own Claude account (Claude Code's "routines" with an
+API trigger, a research preview read on 2027-01-02), and the chat that opens fetches its work with the tool `next_task`:
+
+- **The prompt of the task never changes.** It only says: call `next_task` until nothing is left. What to do with a song comes from the
+  studio, song by song, so an update of the studio needs no change in Claude.
+- **What is handed out, in this order:** research and covers the user asked for, then songs that wait, up to `claude_work.per_day` in
+  24 hours and only after the user agreed to the credits (`agreed_at`). A song is taken under a lock before the chat hears of it.
+- **One chat at a time for each user.** It counts as being at work while it calls tools. The worker looks every five seconds.
+- **The start call has no idempotency key.** If its outcome is unknown, it counts as started; no second chat is opened. A chat that never
+  reports in is noticed after ten minutes.
+- **It stops rather than tries on.** A refused token, missing credits, a missing connector, two silent chats or two lost songs in a row set
+  `claude_work.problem`. Nothing starts until the user says "Go on". A cover that failed is never ordered again by itself.
+- **The token** is sealed like every other secret and is only ever sent to `api.anthropic.com`. No route returns it, and no log has it.
+
+`tests/auto.test.ts` checks all of this against a stand-in for the start call.
+
 `tests/agents.test.ts` runs several chats and workers at once and kills a worker half-way. `npm run test:agents` does it with real
 Claude agents and a stand-in ACE Music; it needs the `claude` command and uses your Claude plan.
 

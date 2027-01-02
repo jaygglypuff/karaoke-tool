@@ -6,7 +6,7 @@ ACE Music first sings the cover. The studio then takes the singer out, times eve
 
 There are two ways to make the covers:
 
-- **With your plans (no extra bill):** Claude makes them in a chat, using the ACE Music connector and your ACE Music plan's credits, and delivers them to the studio. Needs a paid ACE Music plan, because downloads do.
+- **With your plans (no extra bill):** Claude makes them, using the ACE Music connector and your ACE Music plan's credits, and delivers them to the studio. The studio can [start Claude by itself](#let-claude-start-by-itself), or you ask in a chat. Needs a paid ACE Music plan, because downloads do.
 - **With the ACE Music API (pay per use, about $0.31 a song):** the studio orders them by itself.
 
 And there are two places to run it:
@@ -38,7 +38,7 @@ This uses one service, a PostgreSQL database and a storage bucket. Your computer
    RENDER_PROCESSES=2
    ```
 5. Deploy, open the domain and **create your account straight away**. The first account owns the studio, and then registration closes.
-6. In the studio, open **Settings** and follow the steps under **Claude**.
+6. In the studio, open **Settings** and follow the steps under **Claude**, then those under **Claude by itself**.
 
 Taking the singer out of one version needs up to 3 GB of memory and about 20 minutes of one processor core, spread over several. At Railway's prices of January 2027 that is a cent or two. Give the service 8 GB or more as its memory limit. `VOICE_THREADS` sets how many cores it may use at once (4 if nothing is set).
 
@@ -54,6 +54,16 @@ Settings shows the addresses to copy. In Claude, add two custom connectors, **AC
 4. Back in the studio, listen with the singer and without, approve, read through the words, and render.
 
 Claude gets a link to your recording that works for two hours. It cannot confirm rights, approve covers or publish. You can also make a cover on acemusic.ai yourself and add the file on the song's page. An MP3 from ACE Music brings the words along.
+
+### Let Claude start by itself
+
+Nobody has to ask in a chat. The studio can start a task in your own Claude account whenever there is something to do. This runs on your Claude plan and needs no paid API key. You set it up once, and **Settings > Claude by itself** shows each step: make a scheduled task in Claude with the prompt shown there, give it the two connectors and the **API** trigger, and put its address and token into the studio. The studio tries them out at once and says whether Claude reported in.
+
+- A song that is ready has the button **Have Claude make it**, and the pencil next to its title opens **Have Claude look it up**.
+- Switch on **Make every song that is ready**, and Claude does not even need the click: it looks the song up, has the cover made and hands it in. It makes at most as many songs a day as you choose, for about 4 credits each. The switch is off until you agree to that.
+- If Claude cannot go on, for example because the credits are used up, nothing more is started. The studio tells you why and waits until you say **Go on**. A song whose cover failed is not tried again without you.
+
+Listening, approving, reading the words and publishing stay with you. Starting a task from outside is a research preview at Anthropic, so the steps there may change.
 
 ### If you still hear the singer
 
