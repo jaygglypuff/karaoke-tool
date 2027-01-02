@@ -1,12 +1,12 @@
-/** Takes the singer out of a cover or a recording, puts them on new music, and times the words on them. */
+/** Takes the singer out of a cover or a recording, puts them on new music, writes down their words, and times these on them. */
 import { fork } from 'node:child_process';
 import { env } from '../env.ts';
 import type { timeOnVoice } from '../../shared/align.ts';
-import { ensureModel, LETTERS, LISTENER, SPLITTER } from './models.ts';
+import { ensureModel, LETTERS, LISTENER, SPLITTER, WRITER } from './models.ts';
 import { identifyAudio } from './media.ts';
 import type { Part } from '../../shared/parts.ts';
 import type { Fitting } from '../../shared/quality.ts';
-import type { Laying, Listening, Remaking, Separating, Sorting, Splitting, Timing, VoiceJob } from './voice-process.ts';
+import type { Dictating, Laying, Listening, Remaking, Separating, Sorting, Splitting, Timing, VoiceJob } from './voice-process.ts';
 
 interface Options { signal: AbortSignal; onProgress?: (p: number) => void }
 export interface Apart { /** The same take without the singer, lossless and as MP3. Exactly as long as the song. */ music: string; mp3: string; /** The singer alone, as the timer needs it. */ voice: string; /** Seconds of words that can still be heard in the music. */ left: number; /** By how many dB the music was made louder, so that it is as loud as the song. */ raised: number; duration: number }
@@ -18,7 +18,7 @@ export interface Halves { music: string; voice: string; duration: number }
 /** New music with the original singer on top, lossless and as MP3. All exactly as long as the new music, which is not touched. */
 export interface Remade { mixed: string; sung: string; /** The singer alone, as the timer needs it. */ voice: string; /** The music as an MP3, if it came as something else. */ mp3?: string; duration: number; /** Seconds of words that are heard in the new music. */ words: number; fit: Fitting }
 
-async function listening<T>(job: Splitting | Laying | Timing | Separating | Remaking, o: Options): Promise<T> { const [split, listen, letters] = [await ensureModel(SPLITTER), await ensureModel(LISTENER), await ensureModel(LETTERS)]; return work({ ...job, models: { split, listen, letters }, threads: env.voiceThreads } satisfies Listening & typeof job, o); }
+async function listening<T>(job: Splitting | Laying | Timing | Separating | Remaking | Dictating, o: Options): Promise<T> { const [split, listen, letters] = [await ensureModel(SPLITTER), await ensureModel(LISTENER), await ensureModel(LETTERS)], write = job.task === 'dictate' ? await ensureModel(WRITER) : undefined; return work({ ...job, models: { split, listen, letters, write }, threads: env.voiceThreads } satisfies Listening & typeof job, o); }
 function work<T>(job: VoiceJob, o: Options): Promise<T> {
   return new Promise((ok, bad) => {
     const c = fork(new URL('./voice-process.ts', import.meta.url), { execArgv: ['--import', 'tsx'], stdio: ['ignore', 'inherit', 'inherit', 'ipc'], serialization: 'advanced' }), kill = () => c.kill('SIGKILL'); let done: { value: T } | undefined, error: Error | undefined;
@@ -39,5 +39,7 @@ export async function remake(x: Omit<Remaking, 'task' | 'dir'>, dir: string, o: 
 export const layStems = (x: Omit<Laying, 'task' | 'dir'>, dir: string, o: Options) => listening<Laid>({ task: 'stems', ...x, dir }, o);
 /** `music` is for a whole song instead of a voice: its music alone, so that the singer can be found from the two. */
 export const timeOnSinger = (voice: string, lyrics: string, duration: number, { music, ...o }: Options & { music?: string }) => listening<ReturnType<typeof timeOnVoice>>({ task: 'time', voice, music, lyrics, duration }, o);
+/** Writes down what a singer sings, line by line. Null means that no words can be made out. */
+export const writeDown = (voice: string, o: Options) => listening<string | null>({ task: 'dictate', voice }, o);
 /** Tells what files that came together are, and which version they belong to. It compares whole songs, so it has a process of its own: the web server goes on answering. */
 export const sortParts = (files: Sorting['files'], versions: Sorting['versions'], only?: number) => work<Part[] | string>({ task: 'sort', files, versions, only }, { signal: AbortSignal.timeout(120_000) });

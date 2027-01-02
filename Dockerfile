@@ -1,6 +1,6 @@
 # One image for both processes: the API (default command) and the worker.
 
-# The free models that take the singer out and time the words, 830 MB. They have a stage of their own, because they hardly ever change.
+# The free models that take the singer out, write down the words and time them, 1.6 GB. They have a stage of their own, because they hardly ever change.
 FROM node:22-bookworm-slim AS models
 WORKDIR /app
 COPY src/server/env.ts src/server/fetch-models.ts src/server/

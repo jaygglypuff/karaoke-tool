@@ -1,4 +1,4 @@
-/** The models that take the singer out and time the words. They are free to use, run on this server and send nothing anywhere. */
+/** The models that take the singer out, write down the words and time them. They are free to use, run on this server and send nothing anywhere. */
 import { createHash, randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { access, mkdir, rename, rm } from 'node:fs/promises';
@@ -18,6 +18,15 @@ export const SPLITTER: ModelFile[] = [
 export const LISTENER: ModelFile = { file: 'listen.onnx', url: 'https://huggingface.co/SajayR/omniasr-ctc-300m-forced-aligner/resolve/3bf7ccf2e5215a7ae70e3d64442732c6cbdde945/onnx/model_quantized.onnx', bytes: 366_697_972, sha256: 'd71a6b19e0a5300682653028bb20552984ca96f23a0b827a641e6b88a4468716' };
 export const LETTERS: ModelFile = { file: 'letters.json', url: 'https://huggingface.co/SajayR/omniasr-ctc-300m-forced-aligner/resolve/3bf7ccf2e5215a7ae70e3d64442732c6cbdde945/vocab.json', bytes: 134_444, sha256: '13692bf30ce4491ff583b72b469a4ee7f6196d5c286136f7f7024dbbd9e44b7c' };
 
+/** Whisper large-v3-turbo by OpenAI, in 4 bit (brought into this form by onnx-community), writes down what is sung, in about a hundred languages. MIT licence. One file listens, one finds the next piece of text, and the other two say what its pieces stand for. */
+const WHISPER = 'https://huggingface.co/onnx-community/whisper-large-v3-turbo/resolve/20ccdf3fb3c2a33b7f66a4da0ce50b4b1c2db0c0/';
+export const WRITER: ModelFile[] = [
+  { file: 'write-hear.onnx', url: `${WHISPER}onnx/encoder_model_q4.onnx`, bytes: 424_942_775, sha256: '7e64b20dd7b556cb7a2c1c65d9fbf31af985323c006f993d2a9dd10083547d78' },
+  { file: 'write-next.onnx', url: `${WHISPER}onnx/decoder_model_merged_q4.onnx`, bytes: 334_147_222, sha256: '8b933ac24074a24a1635084d06a4ed37e387ef22d980f184a5fc27418e9ceeb8' },
+  { file: 'write-pieces.json', url: `${WHISPER}vocab.json`, bytes: 1_036_558, sha256: 'e2aa043ef015641d363d8288e7c241c85e36a5c761fb303598e0710233344387' },
+  { file: 'write-settings.json', url: `${WHISPER}generation_config.json`, bytes: 3_897, sha256: '16f95291d2f47c944d3c2b19390bba7965666555c1ea2a0bdc850d1fab45612f' },
+];
+
 const there = (f: string) => access(f).then(() => true, () => false), busy = new Map<string, Promise<string>>();
 /** The path of a model. One that did not come with the installation is downloaded the first time, and used only if it is exactly the expected file. */
 export async function ensureModel(m: ModelFile | ModelFile[], tries = 3, into = join(env.dataDir, 'models')): Promise<string> {
@@ -33,7 +42,7 @@ async function download(m: ModelFile, target: string): Promise<string> {
     try {
       const r = await fetch(m.url, { signal: AbortSignal.timeout(900_000) }); if (!r.ok || !r.body) throw new Error(`the site answered ${r.status}`);
       await pipeline(r.body as any, new Transform({ transform(b, _e, cb) { n += b.length; h.update(b); cb(n > m.bytes ? new Error('it is too long') : null, b); } }), createWriteStream(part));
-    } catch (e) { throw new Error(`A file the studio needs for taking out the singer could not be downloaded: ${(e as Error).message}.`); }
+    } catch (e) { throw new Error(`A file the studio needs for its work on the singer could not be downloaded: ${(e as Error).message}.`); }
     if (n !== m.bytes || h.digest('hex') !== m.sha256) throw new Error(`The download of ${m.file} is not the expected file, so it was thrown away.`); await rename(part, target); return target;
   } finally { await rm(part, { force: true }); }
 }

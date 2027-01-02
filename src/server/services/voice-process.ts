@@ -1,10 +1,11 @@
-/** Child process: takes the singer out of a song, lays the files of other programs onto it, moves the original singer onto new music, or times words on the singer. The models need up to three gigabytes of memory, which are given back when this process ends. */
+/** Child process: takes the singer out of a song, lays the files of other programs onto it, moves the original singer onto new music, writes down the words of a singer, or times them. The models need up to three gigabytes of memory, which are given back when this process ends. */
 import { InferenceSession, Tensor } from 'onnxruntime-node';
 import { readFile } from 'node:fs/promises';
 import { setPriority } from 'node:os';
-import { join } from 'node:path';
-import { listen, LISTEN_RATE, timeOnVoice, type Recognizer } from '../../shared/align.ts';
+import { dirname, join } from 'node:path';
+import { listen, LISTEN_RATE, timeOnVoice, timeWords, type Recognizer } from '../../shared/align.ts';
 import { carried, stretchesOf } from '../../shared/carry.ts';
+import { alphabetOf, BANDS, dictate, layOut, type Writer } from '../../shared/dictate.ts';
 import { liftFor, raise } from '../../shared/level.ts';
 import { readLyrics } from '../../shared/lyrics.ts';
 import { integratedLoudness, truePeak } from '../../shared/measure.ts';
@@ -17,23 +18,38 @@ import { decode, encode, probe } from './media.ts';
 
 /** A file, and how many seconds it lies behind the song. */
 export interface Laid { file: string; late: number }
-export interface Listening { models: { split: string; listen: string; letters: string }; threads: number }
+export interface Listening { models: { split: string; listen: string; letters: string; /** The first file of the model that writes. The others lie beside it. */ write?: string }; threads: number }
 export interface Sorting { task: 'sort'; files: { name: string; file: string }[]; versions: { no: number; file: string }[]; only?: number }
 export interface Splitting { task: 'split'; song: string; dir: string; /** Words came with it, so somebody most likely sings them. */ words?: boolean }
 export interface Laying { task: 'stems'; music: Laid; voice?: Laid; song?: string; dir: string }
 export interface Timing { task: 'time'; voice: string; /** Set if `voice` is the whole song: its music alone, in step with it. */ music?: string; lyrics: string; duration: number }
 export interface Separating { task: 'separate'; song: string; dir: string }
 export interface Remaking { task: 'remake'; /** Music that was made again from `song`. */ made: string; song: string; /** The two halves of the song. */ music: string; voice: string; dir: string }
-export type VoiceJob = Sorting | (Listening & (Splitting | Laying | Timing | Separating | Remaking));
+export interface Dictating { task: 'dictate'; /** The singer alone. */ voice: string }
+export type VoiceJob = Sorting | (Listening & (Splitting | Laying | Timing | Separating | Remaking | Dictating));
 
 process.once('message', async (j: VoiceJob) => {
   const tell = (p: number) => process.send?.({ progress: p });
-  try { if (j.task !== 'sort') setPriority(10); process.send?.({ done: await (j.task === 'sort' ? sort(j) : j.task === 'split' ? apart(j, tell) : j.task === 'stems' ? lay(j, tell) : j.task === 'separate' ? separate(j, tell) : j.task === 'remake' ? remake(j, tell) : time(j, tell)) }, () => process.exit(0)); } catch (e) { process.send?.({ error: (e as Error).message }, () => process.exit(1)); }
+  try { if (j.task !== 'sort') setPriority(10); process.send?.({ done: await (j.task === 'sort' ? sort(j) : j.task === 'split' ? apart(j, tell) : j.task === 'stems' ? lay(j, tell) : j.task === 'separate' ? separate(j, tell) : j.task === 'remake' ? remake(j, tell) : j.task === 'dictate' ? dictated(j, tell) : time(j, tell)) }, () => process.exit(0)); } catch (e) { process.send?.({ error: (e as Error).message }, () => process.exit(1)); }
 });
 const open = (file: string, threads: number) => InferenceSession.create(file, { intraOpNumThreads: threads, interOpNumThreads: 1, executionMode: 'sequential', enableCpuMemArena: false, enableMemPattern: false }); // without these two it keeps several gigabytes
 /** Runs a model and hands out a copy of its answer, so that the memory of the answer itself can go at once. */
 async function ask(s: InferenceSession, x: Float32Array, shape: number[]) { const o = (await s.run({ [s.inputNames[0]]: new Tensor('float32', x, shape) }))[s.outputNames[0]], data = (o.data as Float32Array).slice(), width = o.dims.at(-1)!; o.dispose(); return { data, width }; }
 async function recognizer(j: Listening): Promise<Recognizer & { close(): Promise<void> }> { const s = await open(j.models.listen, j.threads); return { vocab: JSON.parse(await readFile(j.models.letters, 'utf8')), blank: 0, gap: 4, scale: false, run: (x) => ask(s, x, [1, x.length]), close: () => s.release() }; }
+/** The model that writes: one part listens to a passage, the other finds the next piece of text. It works out what it heard only once, and wants that back every time, together with how far it has come. */
+async function writer(j: Listening): Promise<Writer & { close(): Promise<void> }> {
+  const file = (n: string) => join(dirname(j.models.write!), n), json = async (n: string) => JSON.parse(await readFile(file(n), 'utf8')), ear = await open(j.models.write!, j.threads), hand = await open(file('write-next.onnx'), j.threads), kept = hand.inputMetadata.filter((m) => m.name.startsWith('past_key_values.'));
+  return { alphabet: alphabetOf(await json('write-pieces.json'), await json('write-settings.json')), close: async () => { await ear.release(); await hand.release(); }, async listen(sound) {
+    const heard = (await ear.run({ [ear.inputNames[0]]: new Tensor('float32', sound, [1, BANDS, sound.length / BANDS]) }))[ear.outputNames[0]];
+    return { forget: () => heard.dispose(), begin: () => {
+      const past: Record<string, Tensor> = Object.fromEntries(kept.map((m) => [m.name, new Tensor('float32', new Float32Array(0), (m as { shape: readonly (number | string)[] }).shape.map((n, i) => (i === 2 ? 0 : i ? Number(n) : 1)))])); let begun = false;
+      return async (tokens) => {
+        const r = await hand.run({ input_ids: new Tensor('int64', BigInt64Array.from(tokens, BigInt), [1, tokens.length]), encoder_hidden_states: heard, use_cache_branch: new Tensor('bool', [begun], [1]), ...past }), scores = (r.logits.data as Float32Array).slice(); r.logits.dispose();
+        for (const { name } of kept) { const now = r[name.replace('past_key_values', 'present')]; if (begun && name.includes('.encoder.')) now.dispose(); else { past[name].dispose(); past[name] = now; } } begun = true; return scores;
+      };
+    } };
+  } };
+}
 const mono = async (file: string, rate = LISTEN_RATE) => { const x = await decode(file, rate); return x.left.map((v, i) => (v + x.right[i]) / 2); };
 /** The part of a file in which letters are heard. */
 async function words(file: string, j: Listening, tell: (p: number) => void) { const r = await recognizer(j), h = await listen(await mono(file), r, [], { onProgress: tell }); await r.close(); return { share: h.spoken / h.frames, seconds: h.spoken / h.fps }; }
@@ -81,6 +97,11 @@ async function remake(j: Listening & Remaking, tell: (p: number) => void) {
   const own = inTune(old, await mono(j.voice, WAY_RATE)), now = inTune(made, await mono(file('voice.flac'), WAY_RATE)), { left, added } = differences(way, whole.length / WAY_RATE, made.length / WAY_RATE), gone = left.reduce((s, [a, b]) => s + b - a, 0);
   const fit: Fitting = { found: 1 - gone / (whole.length / WAY_RATE), pace: way.pace, up: way.up, left, added, unsung, harmony: own === null || now === null || own < ON_NOTES ? null : now / own, score: way.score };
   return { mixed: file('mixed.flac'), sung: file('sung.mp3'), voice: file('voice.flac'), mp3, words: heard.share < NOBODY ? 0 : heard.seconds, fit, duration: p.duration };
+}
+/** The words of a singer, line by line. Null if none can be made out. */
+async function dictated(j: Listening & Dictating, tell: (p: number) => void) {
+  const x = await mono(j.voice), w = await writer(j), said = await dictate(x, w, { onProgress: (p) => tell(0.85 * p) }); await w.close(); if (!said.length) return null;
+  const r = await recognizer(j), texts = said.map((s) => s.text), h = await listen(x, r, texts, { onProgress: (p) => tell(0.85 + 0.15 * p) }); await r.close(); return layOut(said, timeWords(h, texts)) || null;
 }
 /** Somebody who fits their own music less than this does not sing notes that could be compared. */
 const ON_NOTES = 0.1;

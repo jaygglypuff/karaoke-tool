@@ -39,10 +39,14 @@ export function quietFrames(level: Float32Array): Uint8Array {
 /** A speech recognizer: raw scores per 20 ms frame for everything in its vocabulary, from 16 kHz mono sound. */
 export interface Recognizer { run(x: Float32Array): Promise<{ data: Float32Array; width: number }>; vocab: Record<string, number>; blank: number; gap: number; /** Wants every piece at the same loudness. */ scale: boolean }
 export const LISTEN_RATE = 16000;
-const FRAME = 320, WINDOW = 10 * LISTEN_RATE, CONTEXT = 2 * LISTEN_RATE;
+/** Samples in a frame of 20 ms. */
+export const FRAME = 320;
+const WINDOW = 10 * LISTEN_RATE, CONTEXT = 2 * LISTEN_RATE;
+/** How loud a voice is in every frame, in dB. */
+export const loudness = (x: Float32Array) => Float32Array.from({ length: Math.ceil(x.length / FRAME) }, (_, t) => { const a = Math.max(0, (t - 1) * FRAME), b = Math.min(x.length, (t + 2) * FRAME); let s = 0; for (let i = a; i < b; i++) s += x[i] * x[i]; return 20 * Math.log10(Math.sqrt(s / Math.max(1, b - a)) + 1e-6); });
 /** Listens to the singer in pieces of ten seconds, each with a little of what comes before and after. `spoken` counts the frames in which a letter is heard. */
 export async function listen(x: Float32Array, r: Recognizer, texts: string[], o: { signal?: AbortSignal; onProgress?: (p: number) => void } = {}): Promise<Heard & { spoken: number }> {
-  const { ids, letters } = columnsFor(texts, r.vocab, r.blank, r.gap), width = ids.length, frames = Math.ceil(x.length / FRAME), logp = new Float32Array(frames * width).fill(-20), level = new Float32Array(frames); let spoken = 0; for (let t = 0; t < frames; t++) logp[t * width] = 0;
+  const { ids, letters } = columnsFor(texts, r.vocab, r.blank, r.gap), width = ids.length, frames = Math.ceil(x.length / FRAME), logp = new Float32Array(frames * width).fill(-20); let spoken = 0; for (let t = 0; t < frames; t++) logp[t * width] = 0;
   for (let a = 0; a < x.length; a += WINDOW) {
     o.signal?.throwIfAborted(); const b = Math.min(x.length, a + WINDOW), lo = Math.max(0, a - CONTEXT), hi = Math.min(x.length, b + CONTEXT); if (hi - lo < 800) break; let piece = x.subarray(lo, hi);
     if (r.scale) { let m = 0, v = 0; for (const s of piece) m += s; m /= piece.length; for (const s of piece) v += (s - m) ** 2; const k = 1 / (Math.sqrt(v / piece.length) + 1e-7); piece = piece.map((s) => (s - m) * k); }
@@ -53,8 +57,7 @@ export async function listen(x: Float32Array, r: Recognizer, texts: string[], o:
     }
     o.onProgress?.(b / x.length);
   }
-  for (let t = 0; t < frames; t++) { const a = Math.max(0, (t - 1) * FRAME), b = Math.min(x.length, (t + 2) * FRAME); let s = 0; for (let i = a; i < b; i++) s += x[i] * x[i]; level[t] = 20 * Math.log10(Math.sqrt(s / Math.max(1, b - a)) + 1e-6); }
-  return { logp, width, frames, fps: LISTEN_RATE / FRAME, level, letters, blank: 0, gap: 1, spoken };
+  return { logp, width, frames, fps: LISTEN_RATE / FRAME, level: loudness(x), letters, blank: 0, gap: 1, spoken };
 }
 
 /**
