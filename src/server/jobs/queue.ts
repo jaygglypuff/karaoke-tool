@@ -15,13 +15,14 @@ export async function enqueue(j: { type: string; userId: string; projectId?: str
      ON CONFLICT (dedupe_key) WHERE status IN ('queued','running') DO NOTHING RETURNING *`,
     [j.type, LANES[j.type], j.userId, j.projectId ?? null, JSON.stringify(j.payload ?? {}), j.dedupe ?? `${j.type}:${j.projectId}`, ATTEMPTS[j.type] ?? 4], t)) ?? null;
 }
-/** The singer of one version is taken out. `spare`: another version is in use, so this one waits until every song has its first. */
+/** The singer of one version is taken out. `spare`: another version is in use, so this one waits until every song has its first, and until the other one has been fetched. */
 export const enqueueSplit = (p: Row, coverId: string, spare: boolean, t?: Tx) => enqueue({ type: 'split', userId: p.user_id, projectId: p.id, payload: { coverId, inflight: true, ...(spare ? { spare } : {}) }, dedupe: `split:${coverId}` }, t);
 export async function claim(lane: string, worker: string): Promise<Row | null> {
   return (await one(
     `UPDATE jobs SET status='running', attempts=attempts+1, locked_by=$2, locked_until=now()+interval '${LEASE} seconds', started_at=coalesce(started_at,now())
      WHERE id=(SELECT j.id FROM jobs j LEFT JOIN projects p ON p.id=j.project_id
        WHERE j.lane=$1 AND j.status='queued' AND j.run_at<=now() AND (p.id IS NULL OR NOT p.paused OR j.payload ? 'inflight' OR NOT j.type = ANY($3))
+       AND NOT (j.payload ? 'spare' AND EXISTS (SELECT 1 FROM jobs f WHERE f.project_id=j.project_id AND f.type='cover' AND f.status IN ('queued','running') AND f.run_at<=now()))
        ORDER BY coalesce(p.priority,0) DESC, j.payload ? 'spare', coalesce(p.position,0), j.run_at LIMIT 1 FOR UPDATE OF j SKIP LOCKED) RETURNING *`, [lane, worker, PIPELINE])) ?? null;
 }
 /** False means the lease was lost or the job was cancelled: stop working on it. */

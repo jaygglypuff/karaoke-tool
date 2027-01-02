@@ -76,7 +76,8 @@ So the studio asks for the cover **with** its singer and takes the singer out. E
 
 With a singer, `src/shared/align.ts` times the words on the separated voice: a recognizer says which letter is heard in each fiftieth of a
 second, and the best path through the written words gives every word its place. Lines that this version does not sing are left out and
-named. Parts without singing become markers (`cue`), called as in the lyrics or by where they stand.
+named. Parts without singing become markers (`cue`), called as in the lyrics or by where they stand. When only the music was split off
+elsewhere, `singerOf()` in `take.ts` makes the voice: whatever the song has more than its music, frequency by frequency.
 
 An instrumental that came without a singer has no voice to align to. For those, the engine (`src/shared/sync.ts`) works in two steps:
 
@@ -157,6 +158,8 @@ Claude agents and a stand-in ACE Music; it needs the `claude` command and uses y
 | PostgreSQL | IndexedDB (`store.ts`), shared by all tabs |
 | `nextStep()` and the worker | The same `nextStep()` (`rules.ts`) and one worker for all tabs, held by a browser lock (`jobs.ts`). If its tab closes, another one takes over |
 | FFmpeg | Mediabunny and WebCodecs in two web workers (`analysis.worker.ts`, `video.worker.ts`) |
+| The model that takes the singer out | None. The user adds the files of ACE Music's own split, which `studio.ts` sorts and checks with `take.ts` |
+| The model that hears the words | A smaller one (wav2vec2, 95 MB) in `timer.worker.ts`. Claude does not serve model files as part of a page, so the user downloads it and adds it, once on each device. Its size and checksum are checked. Without it, times are estimated by `sync.ts` |
 | Claude API for arrangements | `claude.sample`, which uses the reader's own plan and asks them first. Without it: the same rule-based arranger |
 | S3 and backups | Files stay in the browser. `backup.ts` writes and reads a ZIP with everything |
 | Accounts | None. `cloud.ts` keeps a second copy of each song's text under `data/users/<id>/`, which only that person can read |

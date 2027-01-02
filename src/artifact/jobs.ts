@@ -1,18 +1,19 @@
 /** Does the work. One tab has this role; if it closes, another takes over and starts the interrupted job again. One video and one other job run side by side. */
 import { arrangeByRule } from '../shared/arrange.ts';
 import type { Features } from '../shared/dsp.ts';
-import { coverName, karaokeName, videoTag } from '../shared/names.ts';
+import { keepCues, shift } from '../shared/lyrics.ts';
+import { coverName, creditOf, karaokeName, videoTag } from '../shared/names.ts';
 import { Final, Unreachable, type Engine } from './engine.ts';
-import { addPrompt, advance, announce, coverOf, now, onFailed, uid } from './rules.ts';
-import { allSongs, alone, dropFile, edit, expose, getFeatures, getFile, getLists, getSong, listen, mark, noRoom, putFeatures, putFile, sweep, tell, type Asset, type Job, type Song } from './store.ts';
+import { addPrompt, advance, announce, coverOf, musicReady, now, onFailed, uid } from './rules.ts';
+import { allSongs, alone, dropFile, edit, expose, getFeatures, getFile, getLists, getSong, has, listen, mark, noRoom, putFeatures, putFile, sweep, tell, TIMER, type Asset, type Job, type Notice, type Song } from './store.ts';
 
 const TRIES = 3, WAITING = 'Waiting for your connection. If this stays here while you are online, reload the page.', VIDEO: Job['type'][] = ['render', 'preview'], OTHER: Job['type'][] = ['analyze', 'arrange', 'cover', 'sync'];
 const state = new Map<string, { progress: number; message: string }>(), active = new Map<string, { song: string; stop: AbortController }>(), notBefore = new Map<string, number>(), bells = new Set<() => void>();
 /** How far a job is. Kept out of the saved song, because it changes all the time. */
 export const progressOf = (j: Job) => state.get(j.id) ?? { progress: 0, message: null };
-/** Changes a song, works out what comes next and tells the user. */
-export async function change(id: string, fn: (s: Song) => void | false, clear = false): Promise<Song> {
-  let news: ReturnType<typeof advance> = []; const s = await edit(id, (x) => { if (fn(x) === false) return false; news = advance(x, clear); });
+/** Changes a song, works out what comes next and tells the user. `fn` may have something to tell as well, or return false to leave the song as it was. */
+export async function change(id: string, fn: (s: Song) => void | false | Notice[], clear = false): Promise<Song> {
+  let news: Notice[] = []; const s = await edit(id, (x) => { const r = fn(x); if (r === false) return false; news = [...(r || []), ...advance(x, clear)]; });
   await announce(news, allSongs().filter((x) => x.status === 'awaiting_cover' && !x.archived).length); return s;
 }
 listen((m) => {
@@ -24,13 +25,13 @@ globalThis.addEventListener?.('online', () => { notBefore.clear(); for (const b 
 const rest = () => new Promise<void>((r) => { const go = () => { clearTimeout(t); bells.delete(go); r(); }, t = setTimeout(go, 4000); bells.add(go); });
 const next = (types: Job['type'][]) => allSongs().filter((s) => !s.paused && !s.cancelled && !s.away?.length).flatMap((s) => s.jobs.filter((j) => j.status === 'queued' && types.includes(j.type) && (notBefore.get(j.id) ?? 0) <= Date.now()).map((j) => ({ s, j }))).sort((a, b) => b.s.priority - a.s.priority || a.s.position - b.s.position || a.j.created_at.localeCompare(b.j.created_at))[0];
 /** Saves how a step ended. If there is no room even for that, it says so and waits: a step must not look as if it ran for ever. */
-async function settle(song: string, job: string, fn: (s: Song, j: Job) => void) {
-  for (;;) try { await change(song, (s) => { const j = s.jobs.find((x) => x.id === job); if (!j) return false; fn(s, j); }); return; } catch (e) { if (!noRoom(e)) return; tell({ t: 'progress', id: song, job, progress: 0, message: (e as Error).message }); await rest(); }
+async function settle(song: string, job: string, fn: (s: Song, j: Job) => void | Notice[]) {
+  for (;;) try { await change(song, (s) => { const j = s.jobs.find((x) => x.id === job); return j ? fn(s, j) : false; }); return; } catch (e) { if (!noRoom(e)) return; tell({ t: 'progress', id: song, job, progress: 0, message: (e as Error).message }); await rest(); }
 }
 
 export function startWorker(engine: Engine) {
   void alone('worker', async () => {
-    for (const s of allSongs()) for (const j of s.jobs) if (j.status === 'running') await settle(s.id, j.id, (x, y) => { if (y.attempts < TRIES) y.status = 'queued'; else onFailed(x, y, 'The page closed or ran out of memory while this was running.'); });
+    for (const s of allSongs()) for (const j of s.jobs) if (j.status === 'running') await settle(s.id, j.id, (x, y) => { if (y.attempts >= TRIES) return onFailed(x, y, 'The page closed or ran out of memory while this was running.'); y.status = 'queued'; });
     void sweep().catch(() => {}); const lane = async (types: Job['type'][]) => { for (;;) { const n = next(types); if (n) await work(engine, n.s.id, n.j.id).catch((e) => { console.error('The queue could not go on', e); return rest(); }); else await rest(); } };
     await Promise.all([lane(VIDEO), lane(OTHER)]);
   });
@@ -45,7 +46,7 @@ async function work(engine: Engine, song: string, job: string) {
   } catch (e) {
     await undo(); // first, because these files may be what takes up the room
     if (!stop.signal.aborted && e instanceof Unreachable) { say(0, WAITING); notBefore.set(job, Date.now() + 10_000); await settle(song, job, (_, y) => { y.status = 'queued'; y.attempts--; }); }
-    else if (!stop.signal.aborted) { const m = (e as Error)?.message || 'This step did not work.', give = e instanceof Final || noRoom(e) || j.attempts >= TRIES; console.warn(`${j.type} failed (${j.attempts} of ${TRIES}): ${m}`); if (!give) notBefore.set(job, Date.now() + 1500 * j.attempts); await settle(song, job, (x, y) => { if (give) onFailed(x, y, m); else y.status = 'queued'; }); }
+    else if (!stop.signal.aborted) { const m = (e as Error)?.message || 'This step did not work.', give = e instanceof Final || noRoom(e) || j.attempts >= TRIES; console.warn(`${j.type} failed (${j.attempts} of ${TRIES}): ${m}`); if (!give) notBefore.set(job, Date.now() + 1500 * j.attempts); await settle(song, job, (x, y) => { if (give) return onFailed(x, y, m); y.status = 'queued'; }); }
   } finally { active.delete(job); if (state.get(job)?.message !== WAITING) state.delete(job); await undo(); }
 }
 
@@ -59,30 +60,32 @@ const handlers: Record<Job['type'], (c: Ctx) => Promise<(s: Song) => void>> = {
     return (s) => { if (s.assets[id]) s.analyses[id] = { report: r.report, peaks: r.peaks }; };
   },
   async arrange({ s, j }) {
-    const a = s.source_asset_id && s.analyses[s.source_asset_id]; if (!a) throw new Final('The recording has to be analyzed first.'); const prefs = getLists().prefs;
+    const a = s.analyses[s.source_asset_id ?? '']; if (!a?.report) throw new Final('The recording has to be analyzed first.'); const prefs = getLists().prefs;
     const r = arrangeByRule({ song: s.song, report: a.report, preference: j.payload.preference ?? s.settings.preference ?? prefs.arrangement, melodyRole: s.settings.melodyRole ?? prefs.melodyRole, avoid: s.prompts.map((p) => p.name) }); return (x) => { addPrompt(x, r); };
   },
   async cover(c) {
-    const cv = c.s.covers.find((x) => x.id === c.j.payload.coverId)!, raw = c.s.assets[cv.import.assetId], file = await need(cv.import.assetId, 'This instrumental'); c.say(0.15, 'Checking the instrumental');
-    const i = await c.engine.identify(file), base = coverName(c.s.song, cv.version_no), r = await c.engine.inspect(file, c.s.assets[cv.source_asset_id]?.duration_sec ?? i.duration, c.signal), meta = { coverId: cv.id, version: cv.version_no }, lossless = ['.wav', '.flac'].includes(i.ext);
+    const cv = c.s.covers.find((x) => x.id === c.j.payload.coverId)!, given = (cv.next ?? cv.import)!.assetId, raw = c.s.assets[given], file = await need(given, 'This instrumental'); c.say(0.15, 'Checking the instrumental');
+    const i = await c.engine.identify(file), base = coverName(c.s.song, cv.version_no), sung = has(TIMER) && [cv.next?.voiceId, cv.voice_asset_id, cv.sung_asset_id].some(has), r = await c.engine.inspect(file, { expected: c.s.assets[cv.source_asset_id]?.duration_sec ?? i.duration, sung }, c.signal), meta = { coverId: cv.id, version: cv.version_no, late: raw.meta.late }, lossless = ['.wav', '.flac'].includes(i.ext);
     const mp3 = i.ext === '.mp3' ? null : await c.keep(await c.engine.toMp3(file, c.signal, (p) => c.say(0.5 + p / 2, 'Making an MP3 copy')), { kind: 'instrumental', filename: `${base}.mp3`, mime: 'audio/mpeg', duration_sec: i.duration, meta }), id = mp3?.id ?? raw.id; if (mp3) mp3.sha256 = await mark((await getFile(mp3.id))!); await putFeatures(id, r.features);
     return (s) => {
-      const v = s.covers.find((x) => x.id === cv.id); if (!v) return; const old = v.mp3_asset_id; if (old && old !== id) { delete s.assets[old]; delete s.analyses[old]; void dropFile(old); } if (mp3) s.assets[mp3.id] = mp3; if (!mp3 || lossless) Object.assign(s.assets[raw.id], { kind: 'instrumental', filename: base + i.ext, meta }); else { delete s.assets[raw.id]; void dropFile(raw.id); }
-      s.analyses[id] = { report: r.report, peaks: r.peaks }; Object.assign(v, { status: 'ready', mp3_asset_id: id, lossless_asset_id: lossless ? raw.id : null, duration_sec: i.duration, qc: r.qc, error: null });
+      const v = s.covers.find((x) => x.id === cv.id); if (!v) return; if (mp3) s.assets[mp3.id] = mp3; if (!mp3 || lossless) Object.assign(s.assets[raw.id], { kind: 'instrumental', filename: base + i.ext, meta });
+      s.analyses[id] = { report: r.report, peaks: r.peaks }; musicReady(s, v, { mp3_asset_id: id, lossless_asset_id: lossless ? raw.id : null, duration_sec: i.duration, qc: r.qc });
     };
   },
   async sync(c) {
-    const cv = coverOf(c.s), ly = c.s.lyrics; if (!cv?.mp3_asset_id || !ly) throw new Final('Approve an instrumental and add lyrics first.'); c.say(0.2, 'Matching the lyrics to this version'); const src = cv.source_asset_id, dst = cv.mp3_asset_id;
-    const r = await c.engine.synchronize({ lyrics: ly.body, source: { ...(await features(c, src)), duration: c.s.assets[src].duration_sec! }, target: { ...(await features(c, dst)), duration: cv.duration_sec! } }, c.signal); if (!r.lines.length) throw new Final('The lyrics have no sung lines.');
-    return (s) => { s.syncs[cv.id] = { lyrics_version: ly.version, lines: r.lines, method: r.method, confidence: r.confidence, version: (s.syncs[cv.id]?.version ?? 0) + 1 }; };
+    const cv = coverOf(c.s), ly = c.s.lyrics; if (!cv?.mp3_asset_id || !ly) throw new Final('Approve an instrumental and add lyrics first.'); const src = cv.source_asset_id, dst = cv.mp3_asset_id, duration = cv.duration_sec!, singer = [cv.voice_asset_id, cv.sung_asset_id].find((x): x is string => has(x)), timer = singer ? await getFile(TIMER) : null, late = (id: string) => c.s.assets[id].meta.late ?? 0;
+    const onSinger = async () => { const text = 'Timing the words on the singer', by = late(dst) - late(singer!), music = singer === cv.voice_asset_id ? null : { file: await need(cv.lossless_asset_id ?? dst), late: by }; c.say(0, text); const t = await c.engine.time({ voice: await need(singer), music, timer: timer!, lyrics: ly.body, duration }, c.signal, (p) => c.say(p, text)); return { ...t, lines: shift(t.lines, by, duration) }; };
+    const byHarmony = async () => { c.say(0.2, 'Matching the lyrics to this version'); return { ...(await c.engine.synchronize({ lyrics: ly.body, source: { ...(await features(c, src)), duration: c.s.assets[src].duration_sec! }, target: { ...(await features(c, dst)), duration } }, c.signal)), unsung: [] }; };
+    const last = c.j.attempts >= TRIES, r = !timer ? await byHarmony() : !last ? await onSinger() : { ...(await byHarmony()), method: 'An estimate, because the word timer could not run on this device' }; if (!r.lines.some((l) => !l.cue)) throw new Final('The lyrics have no sung lines.');
+    return (s) => { const old = s.syncs[cv.id]; s.syncs[cv.id] = { lyrics_version: ly.version, lines: keepCues(old?.lines ?? [], r.lines), unsung: r.unsung, method: r.method, confidence: r.confidence, version: (old?.version ?? 0) + 1 }; };
   },
   render: (c) => video(c, false), preview: (c) => video(c, true),
 };
 async function video(c: Ctx, preview: boolean): Promise<(s: Song) => void> {
   const r = c.s.renders.find((x) => x.id === c.j.payload.renderId)!, cv = c.s.covers.find((x) => x.id === r.cover_id)!, lines = c.s.syncs[cv.id]?.lines ?? [], d = r.spec, song = c.s.song; if (!lines.length) throw new Final('Synchronize the lyrics before rendering.');
   const own = d.background.kind === 'image' || d.background.kind === 'video', lost = 'The background file for this video is missing. Choose another background.', background = own ? (d.background.assetId ? await getFile(d.background.assetId) : null) : null; if (own && !background) throw new Final(lost);
-  const say = preview ? 'Rendering a short test' : 'Rendering the video', a = c.s.analyses[cv.mp3_asset_id!]?.report, show = { design: d, lines, duration: cv.duration_sec!, title: song.title, artist: song.artist, energy: a?.energy ?? [], chords: a?.chords ?? [], beats: (await features(c, cv.mp3_asset_id!)).beats }; c.say(0, say);
+  const say = preview ? 'Rendering a short test' : 'Rendering the video', a = c.s.analyses[cv.mp3_asset_id!]?.report, show = { design: d, lines, duration: cv.duration_sec!, title: song.title, artist: song.artist, credit: creditOf(song), energy: a?.energy ?? [], chords: a?.chords ?? [], beats: (await features(c, cv.mp3_asset_id!)).beats }; c.say(0, say);
   const v = await c.engine.video({ show, audio: await need(cv.lossless_asset_id ?? cv.mp3_asset_id, 'The instrumental'), background, logo: d.brand.logoAssetId ? await getFile(d.brand.logoAssetId) : null, preview, signal: c.signal, onProgress: (p) => c.say(p, say) }), base = karaokeName(song), meta = { renderId: r.id, coverId: cv.id };
   const file = await c.keep(v.file, { kind: preview ? 'preview' : 'video', filename: `${base}${videoTag(d, preview)}${v.mime === 'video/webm' ? '.webm' : '.mp4'}`, mime: v.mime, duration_sec: v.duration, meta }), th = v.thumbnail && (await c.keep(v.thumbnail, { kind: 'thumbnail', filename: `${base}.jpg`, mime: 'image/jpeg', meta }));
-  return (s) => { const x = s.renders.find((y) => y.id === r.id); if (!x) return; if (preview) for (const o of s.renders.filter((y) => y.kind === 'preview' && y.id !== r.id)) { if (o.video_asset_id) { delete s.assets[o.video_asset_id]; void dropFile(o.video_asset_id); } s.renders = s.renders.filter((y) => y !== o); } /* only the latest test is worth its space */ s.assets[file.id] = file; if (th) s.assets[th.id] = th; Object.assign(x, { status: 'done', video_asset_id: file.id, thumbnail_asset_id: th?.id ?? null }); };
+  return (s) => { const x = s.renders.find((y) => y.id === r.id); if (!x) return; if (preview) for (const o of s.renders.filter((y) => y.kind === 'preview' && y.id !== r.id)) { if (o.video_asset_id) delete s.assets[o.video_asset_id]; s.renders = s.renders.filter((y) => y !== o); } /* only the latest test is worth its space */ s.assets[file.id] = file; if (th) s.assets[th.id] = th; Object.assign(x, { status: 'done', video_asset_id: file.id, thumbnail_asset_id: th?.id ?? null }); };
 }

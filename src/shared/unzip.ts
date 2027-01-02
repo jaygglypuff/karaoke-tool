@@ -1,6 +1,12 @@
 /** Reads what is in a ZIP file. Nothing is unpacked, or even loaded, until it is asked for. Works on a file in the browser and on one that Node has opened as a Blob. */
 export interface Packed { /** The bytes as they lie in the ZIP. */ raw: Blob; /** They still have to be inflated. */ deflated: boolean }
 
+const MOST = 12, SOUND = /\.(?:mp3|wav|flac|m4a|ogg|opus|aac|aiff?)$/i;
+/** The sound files in a ZIP that somebody hands in, or what is wrong with it. Their names only tell what they are. */
+export function soundFiles<T>(all: Map<string, T>): { name: string; get: T }[] | string {
+  const found = [...all].map(([path, get]) => ({ name: path.split('/').pop()!, get })).filter((x) => SOUND.test(x.name) && !x.name.startsWith('.'));
+  return !found.length ? 'There are no sound files in this ZIP file.' : found.length > MOST ? `There are ${found.length} sound files in this ZIP file. Add the files of one version at a time.` : found;
+}
 export async function readZip(file: Blob, bad = () => new Error('This is not a ZIP file, or it is incomplete.')): Promise<Map<string, () => Promise<Packed>>> {
   const view = async (b: Blob, from: number, size: number) => { if (from < 0 || from + size > b.size) throw bad(); return new DataView(await b.slice(from, from + size).arrayBuffer()); };
   const size = Math.min(file.size, 65_557); if (size < 22) throw bad(); const end = await view(file, file.size - size, size); let at = size - 22; while (at >= 0 && end.getUint32(at, true) !== 0x06054b50) at--; if (at < 0) throw bad();

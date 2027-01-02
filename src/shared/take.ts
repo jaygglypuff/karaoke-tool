@@ -1,4 +1,4 @@
-/** Tells whether two files are the same take, such as a sung song and its music alone, and brings them into step. */
+/** Tells whether two files are the same take, such as a sung song and its music alone, brings them into step, and finds the singer from the two. */
 import { makeFft } from './dsp.ts';
 import type { Stereo } from './split.ts';
 
@@ -36,6 +36,22 @@ export function compareTakes(a: Float32Array, b: Float32Array, rate: number): Ma
 }
 /** Starts a file `by` samples earlier, or later if that is negative, and gives it the wanted length. */
 export function shifted(x: Stereo, by: number, length: number): Stereo { const move = (c: Float32Array) => { const y = new Float32Array(length), from = Math.max(0, by), to = Math.max(0, -by); y.set(c.subarray(from, from + Math.max(0, length - to)), to); return y; }; return { left: move(x.left), right: move(x.right) }; }
+
+/**
+ * The singer alone: whatever a song has more than its music, frequency by frequency. It compares strengths instead of taking one wave from the other,
+ * so the files need not lie on each other exactly, and the music may be louder or quieter than it is in the song. `late`: seconds it lies behind.
+ */
+export function singerOf(song: Float32Array, music: Float32Array, late: number, rate: number): Float32Array {
+  const n = 2 ** Math.round(Math.log2(rate * 0.064)), half = n / 2, hop = n / 4, by = Math.round(late * rate), run = fft(n), w = Float64Array.from({ length: n }, (_, i) => Math.sin((Math.PI * (i + 0.5)) / n)), re = new Float64Array(n), im = new Float64Array(n), out = new Float32Array(song.length);
+  /** One transform for both: the song as the real part, the music as the imaginary one. */
+  const look = (at: number, each: (k: number, re: number, im: number, song: number, music: number) => void) => { for (let i = 0; i < n; i++) { re[i] = (song[at + i] ?? 0) * w[i]; im[i] = (music[at + i + by] ?? 0) * w[i]; } run(re, im); for (let k = 0; k <= half; k++) { const j = (n - k) % n, a = (re[k] + re[j]) / 2, b = (im[k] - im[j]) / 2; each(k, a, b, Math.hypot(a, b), Math.hypot(im[k] + im[j], re[j] - re[k]) / 2); } };
+  const steps = new Float64Array(121); for (let a = 0; a < song.length; a += 8 * hop) look(a, (_, _a, _b, s, m) => { const d = s > 1e-9 && m > 1e-9 ? Math.round(40 * Math.log10(s / m)) + 60 : -1; if (d >= 0 && d < steps.length) steps[d] += m * m; }); const gain = 10 ** ((steps.indexOf(Math.max(...steps)) - 60) / 40); // in steps of half a dB: how much louder most of the music is in the song
+  const x = new Float64Array(n), y = new Float64Array(n); for (let at = hop - n; at < song.length; at += hop) {
+    look(at, (k, a, b, s, m) => { const keep = s > 1e-9 ? Math.max(0, 1 - (gain * m) / s) : 0, j = (n - k) % n; x[k] = x[j] = a * keep; y[k] = b * keep; y[j] = -b * keep; }); y[0] = y[half] = 0;
+    run(y, x); for (let i = 0; i < n; i++) if (at + i >= 0 && at + i < out.length) out[at + i] += (x[i] / n) * w[i] * 0.5; // with the parts swapped this is the way back
+  }
+  return out;
+}
 
 const SINGER = '(?:vocals?|vox|voice|singer|vokals?)', MUSIC = `(?:instrumentals?(?:[ _-](?:version|track|only|cover))?|inst|instr|instrum|accompaniment|backing(?:[ _-]track)?|karaoke(?:[ _-](?:version|track))?|minus[ _-]one|music[ _-]only|(?:no|without|minus|removed?)[ _-](?:the[ _-])?${SINGER}|${SINGER}[ _-](?:removed|off|out))`, VOICE = `(?:(?:lead|main|solo|isolated|only)[ _-])?(?:${SINGER}|a[ _-]?c+app?ella)(?:[ _-](?:only|track|stem))?`;
 const says = (what: string) => new RegExp(`^${what}$|[-–—_()\\[\\],]\\s*${what}\\s*[)\\]]?$|^[(\\[]?${what}\\s*[-–—_()\\[\\]]|[(\\[]${what}[)\\]]`, 'i'), saysMusic = says(MUSIC), saysVoice = says(VOICE);

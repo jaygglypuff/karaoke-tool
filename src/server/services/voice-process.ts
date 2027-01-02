@@ -7,7 +7,7 @@ import { listen, LISTEN_RATE, timeOnVoice, type Recognizer } from '../../shared/
 import { readLyrics } from '../../shared/lyrics.ts';
 import { COMPARE_RATE, sortFiles } from '../../shared/parts.ts';
 import { split, SPLIT_RATE, STRONG, type Stereo } from '../../shared/split.ts';
-import { shifted } from '../../shared/take.ts';
+import { shifted, singerOf } from '../../shared/take.ts';
 import { decode, encode, probe } from './media.ts';
 
 /** A file, and how many seconds it lies behind the song. */
@@ -16,7 +16,7 @@ export interface Listening { models: { split: string; listen: string; letters: s
 export interface Sorting { task: 'sort'; files: { name: string; file: string }[]; versions: { no: number; file: string }[]; only?: number }
 export interface Splitting { task: 'split'; song: string; dir: string; /** Words came with it, so somebody most likely sings them. */ words?: boolean }
 export interface Laying { task: 'stems'; music: Laid; voice?: Laid; song?: string; dir: string }
-export interface Timing { task: 'time'; voice: string; lyrics: string; duration: number }
+export interface Timing { task: 'time'; voice: string; /** Set if `voice` is the whole song: its music alone, in step with it. */ music?: string; lyrics: string; duration: number }
 export type VoiceJob = Sorting | (Listening & (Splitting | Laying | Timing));
 
 process.once('message', async (j: VoiceJob) => {
@@ -54,5 +54,5 @@ async function lay(j: Listening & Laying, tell: (p: number) => void) {
 }
 const sort = (j: Sorting) => { const as = ({ file, ...x }: { file: string }) => ({ ...x, sound: () => mono(file, COMPARE_RATE) }); return sortFiles(j.files.map(as) as any, j.versions.map(as) as any, j.only); };
 async function time(j: Listening & Timing, tell: (p: number) => void) {
-  const h = await listen(await mono(j.voice), await recognizer(j), readLyrics(j.lyrics).lines.map((l) => l.text), { onProgress: tell }); return timeOnVoice(h, j.lyrics, j.duration);
+  const x = await mono(j.voice), h = await listen(j.music ? singerOf(x, await mono(j.music), 0, LISTEN_RATE) : x, await recognizer(j), readLyrics(j.lyrics).lines.map((l) => l.text), { onProgress: tell }); return timeOnVoice(h, j.lyrics, j.duration);
 }

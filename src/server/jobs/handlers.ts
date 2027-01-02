@@ -161,8 +161,8 @@ export const handlers: Record<string, Handler> = {
   },
 
   async sync(c) {
-    const p = await load(c), cv = (await one('SELECT * FROM covers WHERE id=$1', [p.cover_id]))!, ly = (await one('SELECT * FROM lyrics WHERE project_id=$1', [p.id]))!, voice = (await assetOf(cv.voice_asset_id)) ?? (await assetOf(cv.sung_asset_id)), text = voice ? 'Timing the words on the singer' : 'Matching the lyrics to this version';
-    await c.say(0, text); const r = voice ? await withTemp(async (dir) => timeOnSinger(await toLocal(voice, dir), ly.body, cv.duration_sec, { signal: c.signal, onProgress: bySteps(c, text) })) : { ...(await byHarmony(p, cv, ly)), unsung: [] };
+    const p = await load(c), cv = (await one('SELECT * FROM covers WHERE id=$1', [p.cover_id]))!, ly = (await one('SELECT * FROM lyrics WHERE project_id=$1', [p.id]))!, alone = await assetOf(cv.voice_asset_id), voice = alone ?? (await assetOf(cv.sung_asset_id)), band = alone ? null : await assetOf(cv.lossless_asset_id ?? cv.mp3_asset_id), text = voice ? 'Timing the words on the singer' : 'Matching the lyrics to this version';
+    await c.say(0, text); const r = voice ? await withTemp(async (dir) => timeOnSinger(await toLocal(voice, dir), ly.body, cv.duration_sec, { music: band ? await toLocal(band, dir) : undefined, signal: c.signal, onProgress: bySteps(c, text) })) : { ...(await byHarmony(p, cv, ly)), unsung: [] };
     if (!r.lines.some((l) => !l.cue)) throw new FatalError('The lyrics have no sung lines.'); const before = await one('SELECT lines FROM syncs WHERE cover_id=$1', [cv.id]);
     await q(`INSERT INTO syncs (cover_id,project_id,lyrics_version,lines,method,confidence,unsung) VALUES ($1,$2,$3,$4,$5,$6,$7)
       ON CONFLICT (cover_id) DO UPDATE SET lyrics_version=$3, lines=$4, method=$5, confidence=$6, unsung=$7, version=syncs.version+1, updated_at=now()`, [cv.id, p.id, ly.version, JSON.stringify(keepCues(before?.lines ?? [], r.lines)), r.method, r.confidence, JSON.stringify(r.unsung)]);

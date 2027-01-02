@@ -26,6 +26,7 @@ test('a version with a singer may be a little shorter or longer, because its wor
   const m: Measured = { duration: 170, expected: 171, errors: 0, integrated: -14, truePeak: -1, flat: 0, gaps: [], endLevel: -60 }, check = (x: Partial<Measured>, id: string) => grade({ ...m, ...x }).checks.find((c) => c.id === id)!;
   expect(check({ sung: true }, 'duration').status).toBe('pass'); for (const duration of [155, 190, 300]) expect(check({ sung: true, duration }, 'duration').status).toBe('warn'); expect(check({ sung: true, duration: 90 }, 'duration').status).toBe('fail'); expect(check({ duration: 300 }, 'duration').status).toBe('fail');
   expect(check({}, 'instrumental').status).toBe('unknown'); expect(check({ words: 0 }, 'instrumental').status).toBe('pass'); expect(check({ words: 3.4 }, 'instrumental')).toMatchObject({ status: 'warn', detail: expect.stringContaining('3 s') }); expect(check({ words: 0.3 }, 'instrumental').detail).toContain('1 s');
+  for (const sung of [true, false]) expect(check({ sung }, 'instrumental')).toMatchObject({ status: 'unknown', detail: expect.stringMatching(/listen/i) }); expect(check({ sung: false }, 'instrumental').detail).not.toMatch(/Requested/); // a file that somebody brought was not requested
 });
 test('versions are told apart and close calls are left to a person', () => {
   const f = (title: string, artist: string, version = 'studio', durationSec = 200) => ({ id: title + artist + durationSec, title, artist, version, durationSec, origin: 'x' });

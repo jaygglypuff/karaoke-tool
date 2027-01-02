@@ -4,17 +4,22 @@ import type { Design } from '../shared/design.ts';
 import type { Features } from '../shared/dsp.ts';
 import type { Line, Qc, Report, Status } from '../shared/types.ts';
 
-export interface Asset { id: string; kind: 'source' | 'import' | 'instrumental' | 'video' | 'preview' | 'thumbnail' | 'background' | 'logo'; filename: string; mime: string; bytes: number; duration_sec: number | null; meta: Record<string, any>; sha256: string; created_at: string }
+export interface Asset { id: string; kind: 'source' | 'import' | 'instrumental' | 'sung' | 'voice' | 'video' | 'preview' | 'thumbnail' | 'background' | 'logo'; filename: string; mime: string; bytes: number; duration_sec: number | null; /** `late`: how many seconds the file lies behind the song it was made from. */ meta: Record<string, any>; sha256: string; created_at: string }
 export interface Prompt { id: string; name: string; caption: string; exclusions: string; reasoning: string; author: 'studio' | 'claude' | 'you'; reference_mode: 'score' | 'audio'; favorite: boolean; created_at: string }
-export interface Cover { id: string; version_no: number; status: 'queued' | 'ready' | 'failed'; approved_at: string | null; source_asset_id: string; prompt_id: string; caption: string; reference_mode: string; mp3_asset_id: string | null; lossless_asset_id: string | null; duration_sec: number | null; qc: Qc | null; warnings: string[]; error: string | null; origin: 'import'; /** The file as it was handed in. */ import: { assetId: string; sha256: string }; created_at: string }
+export interface Cover {
+  id: string; version_no: number; /** 'sung': it still has its singer, and waits for its split files. */ status: 'queued' | 'sung' | 'ready' | 'failed'; approved_at: string | null; source_asset_id: string; prompt_id: string; caption: string; reference_mode: string; mp3_asset_id: string | null; lossless_asset_id: string | null; duration_sec: number | null; qc: Qc | null; warnings: string[]; error: string | null; origin: 'import'; created_at: string;
+  /** With the singer, and the singer alone. */ sung_asset_id: string | null; voice_asset_id: string | null; /** What is sung, as its file says. */ words: string; /** The music was split off by another program. */ split_by: 'stems' | null;
+  /** The music as it was handed in. */ import: { assetId: string; sha256: string } | null;
+  /** Other music that is being checked. Until it is found good, the version keeps everything it has. */ next?: { assetId: string; sha256: string; voiceId: string | null; words: string };
+}
 export interface Render { id: string; cover_id: string; kind: 'full' | 'preview'; status: 'queued' | 'rendering' | 'done' | 'failed' | 'superseded'; spec: Design; video_asset_id: string | null; thumbnail_asset_id: string | null; error: string | null; created_at: string }
 export interface Job { id: string; type: 'analyze' | 'arrange' | 'cover' | 'sync' | 'render' | 'preview'; status: 'queued' | 'running' | 'failed'; error: string | null; attempts: number; payload: { coverId?: string; renderId?: string; preference?: string; instruction?: string }; created_at: string }
-export interface Sync { lyrics_version: number; lines: Line[]; method: string; confidence: number; version: number }
+export interface Sync { lyrics_version: number; lines: Line[]; /** Lines that the singer leaves out. */ unsung: string[]; method: string; confidence: number; version: number }
 /** One song with everything that belongs to it, except the files themselves. */
 export interface Song {
   id: string; name: string; status: Status; status_note: string | null; auto: boolean; paused: boolean; cancelled: boolean; favorite: boolean; archived: boolean; tags: string[]; priority: number; position: number; settings: Record<string, any>; rights: Record<string, any> | null;
-  song: { title: string; artist: string; album: string | null; year: number | null; version: string | null; genre: string | null };
-  source_asset_id: string | null; prompt_id: string | null; cover_id: string | null; assets: Record<string, Asset>; analyses: Record<string, { report: Report; peaks: number[] }>; prompts: Prompt[]; covers: Cover[];
+  song: { title: string; artist: string; album: string | null; year: number | null; version: string | null; genre: string | null; writers: string | null; about: string | null; links: string[] };
+  source_asset_id: string | null; prompt_id: string | null; cover_id: string | null; assets: Record<string, Asset>; analyses: Record<string, { /** Nothing, if only the picture of its sound is needed. */ report: Report | null; peaks: number[] }>; prompts: Prompt[]; covers: Cover[];
   lyrics: { body: string; source: string; rights_note: string | null; reviewed: boolean; version: number } | null; syncs: Record<string, Sync>; design: { doc: Design; version: number } | null; renders: Render[]; jobs: Job[]; created_at: string; updated_at: string;
   /** When its text last changed. It only ever grows, so a wrong clock on one device cannot hide a later edit. */
   changed: number;
@@ -23,10 +28,12 @@ export interface Song {
   /** When a backup brought it back to this device. */
   restored?: number;
 }
+/** The files of a version that is done. */
+export const filesOf = (c: Cover) => [c.mp3_asset_id, c.lossless_asset_id, c.sung_asset_id, c.voice_asset_id];
 /** What a song is apart from its files and the work on them. This part can follow the user to other devices. */
 export type Text = Omit<Song, 'status' | 'status_note' | 'analyses' | 'renders' | 'jobs' | 'updated_at' | 'changed' | 'away' | 'restored'>;
 export function textOf(s: Song): Text {
-  const { status: _s, status_note: _n, analyses: _a, renders: _r, jobs: _j, updated_at: _u, changed: _c, away: _w, restored: _b, ...text } = s, covers = s.covers.filter((c) => c.mp3_asset_id && c.status !== 'failed').map((c) => ({ ...c, status: 'ready' as const, error: null })), used = new Set([s.source_asset_id, ...covers.flatMap((c) => [c.mp3_asset_id, c.lossless_asset_id])]);
+  const { status: _s, status_note: _n, analyses: _a, renders: _r, jobs: _j, updated_at: _u, changed: _c, away: _w, restored: _b, ...text } = s, covers = s.covers.filter((c) => c.mp3_asset_id && c.status !== 'failed').map(({ next: _, ...c }) => ({ ...c, status: 'ready' as const, error: null })), used = new Set([s.source_asset_id, ...covers.flatMap(filesOf)]);
   return { ...text, covers, assets: Object.fromEntries(Object.entries(s.assets).filter(([k]) => used.has(k))) };
 }
 export interface Notice { id: string; kind: string; title: string; body: string | null; project_id: string | null; read_at: string | null; created_at: string }
@@ -75,9 +82,12 @@ export function tell(m: Message, away = true) { for (const f of ears) f(m); if (
 const songs = new Map<string, Song>(); let lists = structuredClone(EMPTY);
 export const allSongs = () => [...songs.values()], getSong = (id: string) => songs.get(id), getLists = () => lists;
 export const missing = () => new ApiError('Song not found.', 404, 'not_found');
-/** Reads the newest state, changes it and saves it as one step. Returning false leaves it as it was. */
+/** Reads the newest state, changes it and saves it as one step. Returning false leaves it as it was. Files that the song no longer names go afterwards. */
 export async function edit(id: string, fn: (s: Song) => void | false): Promise<Song> {
-  return alone(`song/${id}`, async () => { const s = await read<Song>('songs', id); if (!s) throw missing(); const before = JSON.stringify(textOf(s)); if (fn(s) === false) return s; if (JSON.stringify(textOf(s)) !== before) s.changed = Math.max(Date.now(), (s.changed ?? 0) + 1); await write('songs', s); songs.set(id, s); tell({ t: 'project', id }); return s; });
+  return alone(`song/${id}`, async () => {
+    const s = await read<Song>('songs', id); if (!s) throw missing(); const before = JSON.stringify(textOf(s)), had = Object.keys(s.assets); if (fn(s) === false) return s; if (JSON.stringify(textOf(s)) !== before) s.changed = Math.max(Date.now(), (s.changed ?? 0) + 1);
+    await write('songs', s); songs.set(id, s); for (const x of had) if (!s.assets[x]) await dropFile(x).catch(() => {}); tell({ t: 'project', id }); return s;
+  });
 }
 export async function addSong(s: Song) { await alone(`song/${s.id}`, async () => { await write('songs', s); songs.set(s.id, s); }); tell({ t: 'project', id: s.id }); }
 /** Saves a song as it came from elsewhere. `fn` sees what is here now; null leaves that alone. */
@@ -106,8 +116,11 @@ const urls = new Map<string, string>(); let present = new Set<string>();
 export const has = (id: string | null | undefined) => !!id && present.has(id);
 const count = async () => { present = new Set(db ? ((await run('files', 'readonly', (s) => s.getAllKeys())) as string[]) : [...memory.keys()].filter((k) => k.startsWith('files/')).map((k) => k.slice(6))); };
 export const fileUrl = (id: string) => urls.get(id) ?? '';
+const PIECE = 16 * 2 ** 20;
+/** In a private window, a browser keeps only a pointer to a file that the user picked. The song needs its own copy, or it falls silent once they tidy up their downloads. */
+async function own(file: Blob, type: string): Promise<Blob> { if (!(file instanceof File)) return file.type === type ? file : new Blob([file], { type }); const parts: Blob[] = []; for (let at = 0; at < file.size; at += PIECE) parts.push(new Blob([await file.slice(at, at + PIECE).arrayBuffer()])); return new Blob(parts, { type }); }
 export async function putFile(id: string, file: Blob, mime: string): Promise<void> {
-  const data = file.type === mime ? file : new Blob([file], { type: mime }), row: FileRow = { id, type: mime, data, at: Date.now() };
+  const data = await own(file, mime), row: FileRow = { id, type: mime, data, at: Date.now() };
   await write('files', row).catch(async (e) => { if ((e as DOMException).name !== 'DataCloneError') throw e; await write('files', { ...row, data: await data.arrayBuffer() } as FileRow); }); present.add(id); // some private windows cannot store a Blob
 }
 /** Recognises a file that is added again on another device. */
@@ -127,7 +140,9 @@ export async function open(): Promise<void> {
     if (m.t !== 'progress') await count(); tell(m, false);
   };
 }
-const named = () => new Set([...allSongs().flatMap((s) => Object.keys(s.assets)), ...lists.media.map((a) => a.id)]);
+/** The word timer: one file for all songs, added once by the user. */
+export const TIMER = 'timer';
+const named = () => new Set([TIMER, ...allSongs().flatMap((s) => Object.keys(s.assets)), ...lists.media.map((a) => a.id)]);
 /** Files saved for something that then could not be saved itself. */
 export async function takeBack(ids: string[]) { const used = named(); for (const id of ids) if (!used.has(id)) await dropFile(id).catch(() => {}); }
 /** Files nobody points to any more, left by a page that closed half-way. Recent ones may belong to an upload in another tab. */

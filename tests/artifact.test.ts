@@ -1,4 +1,7 @@
 /** The artifact version's own rules: what it keeps, what it gives back, and how two devices of one person stay in step. */
+import { mkdtempSync, openAsBlob, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterAll, expect, test, vi } from 'vitest';
 import { Account, audio, device, Disk } from './support/device.ts';
 afterAll(() => vi.unstubAllGlobals());
@@ -12,6 +15,10 @@ test('a step that fails is tried three times, then explained, and can be started
   let n = 0, broken = true; const a = await device({ engine: { async video() { n++; if (broken) throw new Error('The encoder stopped.'); return { file: new Blob(['VIDEO']), mime: 'video/mp4', duration: 61, thumbnail: null }; } } }), { id } = { id: await a.make({ to: 'cover' }) }; await a.words(id, 'One line'); await a.until('given up', async () => (await a.song(id)).status === 'failed', 12_000); expect(n).toBe(3); expect((await a.song(id)).status_note).toMatch(/encoder stopped/);
   broken = false; await a.act(id, 'retry'); await a.until('finished after all', async () => (await a.song(id)).status === 'completed'); expect(n).toBe(4); expect((await a.song(id)).covers).toHaveLength(1);
 }, 20_000);
+test('a file is still here after the user has deleted it from their computer', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'kcs-own-')), path = join(dir, 'River Song.wav'), sound = `${'AUDIO|'.repeat(1000)}end`; writeFileSync(path, sound); const a = await device(); await a.store.putFile('mine', new File([await openAsBlob(path)], 'River Song.wav', { type: 'audio/wav' }), 'audio/wav'); rmSync(dir, { recursive: true });
+  const kept = (await a.store.getFile('mine'))!; expect(kept.type).toBe('audio/wav'); expect(await kept.text()).toBe(sound);
+});
 test('cancelling stops the work and leaves no files behind', async () => {
   let stopped = false; const a = await device({ engine: { video: (o) => new Promise((_, no) => o.signal.addEventListener('abort', () => { stopped = true; no(new Error('stopped')); })) } }), id = await a.make({ to: 'cover' }); await a.words(id, 'One line'); await a.until('rendering', async () => (await a.song(id)).jobs.some((j: any) => j.type === 'render' && j.status === 'running')); await a.act(id, 'cancel'); await a.until('stopped', () => stopped); await settle(50);
   const s = a.store.getSong(id)!; expect(s.status).toBe('cancelled'); expect(s.jobs).toHaveLength(0); for (const x of Object.keys(s.assets)) expect(a.store.has(x), 'every file a song names is here').toBe(true); await a.act(id, 'delete'); expect(await a.get('/api/assets?kind=source,instrumental,video')).toHaveLength(0);

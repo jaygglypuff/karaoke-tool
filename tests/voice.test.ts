@@ -7,7 +7,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { phrase, type Sung } from './support/singer.ts';
-import { tinyModels, writeSung } from './support/tiny-models.ts';
+import { writeWav } from './support/synth.ts';
+import { tinyModels, withSolo, writeSung } from './support/tiny-models.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'kcs-voice-')); process.env.MODELS_DIR = tinyModels(join(dir, 'models')); process.env.DATA_DIR = join(dir, 'data');
 const { layStems, sortParts, takeApart, timeOnSinger } = await import('../src/server/services/voice.ts'), { ensureModel } = await import('../src/server/services/models.ts');
@@ -38,6 +39,10 @@ describe('files that another program made of the song', () => {
     const out = join(dir, 's1'); mkdirSync(out); const r = await layStems({ song: join(dir, 'sung.wav'), music: { file: late, late: 0.05 }, voice: { file: singer, late: 0 } }, out, { signal: never }), song = pcm(join(dir, 'sung.wav')), music = pcm(r.music), band = pcm(join(dir, 'band.wav'));
     expect(r).toMatchObject({ left: 0, song: null }); expect(music.length).toBe(song.length); let d = 0, e = 0; for (let i = 0; i < 20 * 44100; i++) { d += (music[i] - band[i]) ** 2; e += band[i] ** 2; } expect(10 * Math.log10(d / e)).toBeLessThan(-60); expect(r.mp3).toMatch(/\.mp3$/);
     const t = await timeOnSinger(r.voice!, TEXT, 22, { signal: never }); t.lines.filter((l) => !l.cue).flatMap((l) => l.words).forEach((w, i) => { expect(Math.abs(w.start! - SUNG[i][1])).toBeLessThan(0.05); });
+  });
+  test('the singer is found from the song and its music alone, also under a loud instrument', async () => {
+    const x = withSolo(22, SUNG), song = join(dir, 'solo.wav'), music = join(dir, 'solo-music.wav'), furthest = (t: any) => Math.max(...t.lines.filter((l: any) => !l.cue).flatMap((l: any) => l.words).map((w: any, i: number) => Math.abs(w.start - SUNG[i][1]))); writeWav(song, x.song.L, x.song.R); writeWav(music, x.music.L, x.music.R);
+    expect(furthest(await timeOnSinger(song, TEXT, 22, { signal: never })), 'in the whole song the instrument covers them').toBeGreaterThan(0.5); const t = await timeOnSinger(song, TEXT, 22, { signal: never, music }); expect(t.unsung).toEqual([]); expect(furthest(t)).toBeLessThan(0.1);
   });
   test('give the song back when it was not handed in with them', async () => { const out = join(dir, 's2'); mkdirSync(out); const r = await layStems({ music: { file: join(dir, 'band.wav'), late: 0 }, voice: { file: singer, late: 0 } }, out, { signal: never }), both = pcm(r.song!), m = 1000 + 100 * 12; expect(tone(both, m, 5.5, 5.55)).toBeGreaterThan(-16); expect(tone(both, 131, 0.2, 1.8)).toBeGreaterThan(-25); });
   test('are listened to, and words that are left in the music are counted', async () => { const out = join(dir, 's3'); mkdirSync(out); const r = await layStems({ song: join(dir, 'sung.wav'), music: { file: join(dir, 'sung.wav'), late: 0 } }, out, { signal: never }); expect(r.left).toBeGreaterThan(2); expect(r.voice).toBeNull(); });

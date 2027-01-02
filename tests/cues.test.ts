@@ -1,6 +1,6 @@
 /** Names for the parts without singing: read from the lyrics, found in long breaks, drawn, exported, and kept when the words are timed again. */
 import { describe, expect, test } from 'vitest';
-import { addLine, addMarker, keepCues, placeCues, readLyrics, parseLyrics, retime, soundsLikeBreak, spreadWords, tapLine, timingProblems, toLrc, toSrt, sungWords, withParts } from '../src/shared/lyrics.ts';
+import { addLine, addMarker, keepCues, placeCues, readLyrics, parseLyrics, retime, shift, soundsLikeBreak, spreadWords, tapLine, timingProblems, toLrc, toSrt, sungWords, withParts } from '../src/shared/lyrics.ts';
 import { paginate } from '../src/shared/karaoke.ts';
 import { timeOnVoice } from '../src/shared/align.ts';
 import { readId3 } from '../src/shared/id3.ts';
@@ -69,6 +69,10 @@ describe('changing the timing by hand', () => {
   test('tapping along goes from sung line to sung line, and the marker between them ends there', () => {
     const ls = [song[0], at('Interlude', 14, 30, true), song[1]], a = tapLine(ls, 'Three four', 27, 60); expect(look(a.lines)).toEqual([['One two', 10, 14], ['Interlude', 14, 27], ['Three four', 27, 31]]); expect(a.next).toBeNull(); const b = tapLine(ls, 'One two', 9, 60); expect(b.next).toBe('Three four'); expect(look(b.lines)[0]).toEqual(['One two', 9, 13]);
     expect(look(tapLine(ls, 'Three four', 13, 60).lines)).toEqual([['One two', 10, 12.95], ['Three four', 13, 17]]); // no room is left for the marker
+  });
+  test('a file that starts a little later takes the whole timing along, and nothing leaves the song', () => {
+    const ls = [at('Intro', 0, 10, true), { ...song[0], words: [{ text: 'One', start: 10, end: 11 }, { text: 'two', start: 11, end: 14 }] }, { ...song[1], start: null, end: null, words: [] }, at('Outro', 50, 60, true)], r = shift(ls, 0.06, 60); expect(look(r)).toEqual([['Intro', 0.06, 10.06], ['One two', 10.06, 14.06], ['Three four', null, null], ['Outro', 50.06, 60]]); expect(r[1].words).toEqual([{ text: 'One', start: 10.06, end: 11.06 }, { text: 'two', start: 11.06, end: 14.06 }]); expect(r[1]).toMatchObject({ origin: ls[1].origin, confidence: ls[1].confidence });
+    expect(look(shift(ls, -0.5, 60))).toEqual([['Intro', 0, 9.5], ['One two', 9.5, 13.5], ['Three four', null, null], ['Outro', 49.5, 59.5]]); expect(shift(ls, 0, 60)).toEqual(ls);
   });
 });
 

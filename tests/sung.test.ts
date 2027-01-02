@@ -10,7 +10,7 @@ import { phrase, type Sung } from './support/singer.ts';
 import { Client, RIGHTS, startStudio, until, type Studio } from './support/studio.ts';
 import { makeSong, writeWav } from './support/synth.ts';
 import { tagged } from './support/tags.ts';
-import { sungSong, writeSung } from './support/tiny-models.ts';
+import { sungSong, withSolo, writeSung } from './support/tiny-models.ts';
 
 const HOST = 'https://93.184.216.34', SECONDS = 40, WORDS: Sung[] = [...phrase(6, 'morning light is moving'), ...phrase(10, 'over silver water'), ...phrase(24, 'golden rivers carry home')];
 const TEXT = '[Verse 1]\nMorning light is moving\nOver silver water\n\n[Interlude]\n\n[Chorus]\nGolden rivers carry home', HEARD = `[Verse 1: female]\nMorning light is moving\n[softly]\nOver silver water\n\n[Interlude]\n\n[Chorus]\nGolden rivers carry home`;
@@ -24,7 +24,7 @@ beforeAll(async () => {
 }, 60_000);
 afterAll(async () => { await s?.stop(); });
 
-const host = (path: string, b: Buffer, mime = 'audio/wav') => { s.net.files.set(`/93.184.216.34${path}`, [b, mime]); return `${HOST}${path}?sig=${++n}`; };
+const host = (path: string, b: Buffer, mime = 'audio/wav', wait = 0) => { s.net.files.set(`/93.184.216.34${path}`, [b, mime, wait]); return `${HOST}${path}?sig=${++n}`; };
 const pcm = (b: Buffer, rate = 44100) => { const f = join(s.dir, `p${++n}`); writeFileSync(f, b); const o = execFileSync('ffmpeg', ['-v', 'error', '-i', f, '-ac', '1', '-ar', String(rate), '-f', 'f32le', '-'], { maxBuffer: 2 ** 28 }); return new Float32Array(o.buffer.slice(o.byteOffset, o.byteOffset + o.length)); };
 const file = async (id: string) => Buffer.from(await (await c.raw('GET', `/api/assets/${id}/file`)).arrayBuffer());
 /** How loud one tone is, in dB. */
@@ -39,7 +39,7 @@ const words = (lines: any[]) => lines.filter((l) => !l.cue).flatMap((l) => l.wor
 describe('a sung cover', () => {
   let id: string;
   test('becomes an instrumental of exactly the same length, and brings its words along', async () => {
-    id = await song('River Song'); const url = host('/one.wav', sung), { versions } = await c.post(`/api/projects/${id}/covers/import`, { urls: [url, host('/two.wav', sung)], lyricsUrl: host('/one.mp3', mp3, 'audio/mpeg'), uploadId: 'so_77aa' }); expect(versions).toEqual([1, 2]);
+    id = await song('River Song'); const url = host('/one.wav', sung, 'audio/wav', 4000), { versions } = await c.post(`/api/projects/${id}/covers/import`, { urls: [url, host('/two.wav', sung)], lyricsUrl: host('/one.mp3', mp3, 'audio/mpeg'), uploadId: 'so_77aa' }); expect(versions).toEqual([1, 2]);
     await until('the recording to be fetched', async () => ['splitting', 'ready'].includes((await version(id, 1)).status)); s.net.files.delete('/93.184.216.34/one.wav'); // from here on the link is not needed any more
     const p = await c.reach(id, 'awaiting_review'), cv = p.covers.find((x: any) => x.version_no === 1); expect(cv).toMatchObject({ id: p.cover_id, status: 'ready', split_by: 'studio' });
     const a = pcm(sung), m = pcm(await file(cv.lossless_asset_id)); expect(m.length).toBe(a.length); expect(voiceIn(a)).toBeGreaterThan(-16); expect(voiceIn(m)).toBeLessThan(-40); expect(Math.abs(tone(m, 131, 0.2, 1.8) - tone(a, 131, 0.2, 1.8))).toBeLessThan(0.5); expect(cv.duration_sec).toBeCloseTo(SECONDS, 1);
@@ -51,7 +51,7 @@ describe('a sung cover', () => {
     const p = await c.project(id); await c.post(`/api/projects/${id}/covers/${p.cover_id}/approve`); const w = await c.reach(id, 'awaiting_lyrics'); onTheVoice(w.sync.lines); expect(w.sync.lines.filter((l: any) => l.cue).map((l: any) => l.text)).toEqual(['Interlude']); expect(w.sync.unsung).toEqual([]);
     await c.put(`/api/projects/${id}/lyrics`, { body: w.lyrics.body, source: 'sung', rightsConfirmed: true, version: w.lyrics.version }); const done = await c.reach(id, 'ready_to_render'); expect(done.sync.version).toBe(w.sync.version); expect(done.lyrics.reviewed).toBe(true);
     await ready(id, 2); expect((await s.db.query(`SELECT count(*)::int n FROM assets WHERE project_id=$1 AND kind='import'`, [id])).rows[0].n).toBe(0);
-    const [one, two] = (await s.db.query(`SELECT a.created_at FROM covers c JOIN assets a ON a.id=c.mp3_asset_id WHERE c.project_id=$1 ORDER BY c.version_no`, [id])).rows; expect(+one.created_at).toBeLessThan(+two.created_at); // the version in use comes first, so it can be listened to while the other is still being worked on
+    const [one, two] = (await s.db.query(`SELECT a.created_at FROM covers c JOIN assets a ON a.id=c.mp3_asset_id WHERE c.project_id=$1 ORDER BY c.version_no`, [id])).rows; expect(+one.created_at).toBeLessThan(+two.created_at); // the version in use comes first, although the other was fetched sooner: it can be listened to while the other is still being worked on
   });
   test("ACE Music's own two files take the place of what the studio made", async () => {
     const before = await version(id, 1), quiet = ff(band, ['-af', 'volume=0.8']); await s.db.query(`INSERT INTO renders (project_id,cover_id,spec,status) VALUES ($1,$2,'{}','done')`, [id, before.id]);
@@ -79,6 +79,10 @@ describe('other ways in', () => {
   });
   test('the two files alone make a version, whatever they are called, and together they are the sung one', async () => {
     const id = await song('Only Two Files'); await send(`/api/projects/${id}/covers/import`, [['track a.wav', band], ['track b.wav', singer]]); const cv = await ready(id, 1), both = pcm(await file(cv.sung_asset_id)); expect(cv.split_by).toBe('stems'); expect(voiceIn(both)).toBeGreaterThan(-16); expect(tone(both, 131, 0.2, 1.8)).toBeGreaterThan(-25); expect(voiceIn(pcm(await file(cv.mp3_asset_id)))).toBeCloseTo(voiceIn(pcm(band)), 0);
+  });
+  test('the song and its instrumental are enough to time the words on the singer', async () => {
+    const id = await song('No Vocal File'), x = withSolo(SECONDS, WORDS), one = make('solo.wav', (f) => writeWav(f, x.song.L, x.song.R)), two = make('solo-music.wav', (f) => writeWav(f, x.music.L, x.music.R)); await c.put(`/api/projects/${id}/lyrics`, { body: TEXT, rightsConfirmed: true, version: 0 });
+    await send(`/api/projects/${id}/covers/import`, [['No Vocal File.wav', one], ['No Vocal File - Instrumental.wav', two]]); const cv = await ready(id, 1, 'stems'); expect(cv.voice_asset_id).toBeNull(); await c.post(`/api/projects/${id}/covers/${cv.id}/approve`); const p = await c.reach(id, 'ready_to_render'); expect(p.sync.unsung).toEqual([]); onTheVoice(p.sync.lines);
   });
   test('words that the user has saved stay as they are, and lines that are not sung are named', async () => {
     const id = await song('My Own Words'), body = TEXT.replace('\n\n[Interlude]', '\nNobody ever sang these words\n\n[Interlude]'); await c.put(`/api/projects/${id}/lyrics`, { body, rightsConfirmed: true, version: 0 }); await send(`/api/projects/${id}/covers/import`, [['My Own Words.mp3', mp3]]); const r = await c.reach(id, 'awaiting_review'); expect(r.lyrics).toMatchObject({ body, reviewed: true, version: 1 }); expect(r.covers[0].words).toBe(TEXT);

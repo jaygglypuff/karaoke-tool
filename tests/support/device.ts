@@ -1,7 +1,11 @@
 /** A device with the artifact version on it, and the account its user shares between devices. The audio work is a stand-in; everything else is the real code. */
 import { vi } from 'vitest';
 import { parseLyrics, spreadWords } from '../../src/shared/lyrics.ts';
+import { COMPARE_RATE } from '../../src/shared/parts.ts';
 import type { Engine, Studied } from '../../src/artifact/engine.ts';
+import { phrase, type Sung } from './singer.ts';
+import { tagged } from './tags.ts';
+import { sungSong } from './tiny-models.ts';
 
 const copy = <T>(x: T): T => JSON.parse(JSON.stringify(x));
 /** Claude's private storage as its contract describes it: whole documents, live listeners, nothing certain until confirmed. */
@@ -40,17 +44,34 @@ export class Disk {
   }
   indexedDB = { open: () => { const r: any = {}, fresh = !this.tables.size; r.result = this.db(); setTimeout(() => { if (fresh) r.onupgradeneeded?.(); r.onsuccess?.(); }, 0); return r; } };
 }
+/** The word timer that the stand-in asks for, and the file that is it. */
+const TIMER = { file: 'words.onnx', url: 'https://example.com/words.onnx', bytes: 5, sha256: '677220b4cfae1f3a130d1be3fbe74524fadb25b751fc9de7da8da3eb2e24c4ee' };
+export const timerFile = (text = 'TIMER') => new File([text], 'words.onnx');
 /** "Audio" that says what it is: its kind, its length and a name. */
 export const audio = (ext: string, seconds: number, name: string, file = `${name}.${ext}`) => new File([`AUDIO|${ext}|${seconds}|${name}`], file, { type: '' });
+/** What ACE Music hands out: the song with its singer, whose MP3 carries the words, and the two files of its split. Each take has a sound of its own. */
+export const HEARD = '[Verse]\nMorning light is moving\nOver silver water\n\n[Chorus]\nGolden rivers carry home', SECONDS = 40;
+export const sung = (take: number, o: { words?: string; name?: string; ext?: string } = {}) => { const ext = o.ext ?? 'mp3', body = Buffer.from(`AUDIO|${ext}|${SECONDS}|take${take}:song`); return new File([ext === 'mp3' ? new Uint8Array(tagged(body, { title: 'River Song', comment: 'Made with ACE Music; id=so_0123abcd', lyrics: o.words ?? HEARD })) : new Uint8Array(body)], o.name ?? `River Song (${take}).${ext}`); };
+export const stem = (take: number, part: 'music' | 'voice', o: { ext?: string; late?: number; name?: string } = {}) => audio(o.ext ?? 'wav', SECONDS, `take${take}:${part}${o.late ? `@${o.late}` : ''}`, o.name ?? `${part === 'music' ? 'Instrumental' : 'Vocal'}.${o.ext ?? 'wav'}`);
+const LINES: Sung[] = [...phrase(6, 'morning light is moving'), ...phrase(10, 'over silver water'), ...phrase(24, 'golden rivers carry home')], sounds = new Map<string, Float32Array>();
+/** A shaker: without something in it that never repeats, no music can be told from itself a bar later. */
+const shaker = (n: number) => { let h = Math.imul(n, 2654435761); h = Math.imul(h ^ (h >>> 15), 2246822519); return (((h ^ (h >>> 13)) >>> 0) / 2 ** 32 - 0.5) * 0.2; };
+/** The sound of such a file. A second take is the same piece, played again: every beat a little earlier or later. */
+function soundOf(name: string): Float32Array {
+  const [, take, part, late] = name.match(/^take(\d+):(song|music|voice)(?:@([\d.]+))?/) ?? [, '0', 'music', '0'], made = sounds.get(name); if (made) return made; const s = sungSong(SECONDS, part === 'music' ? [] : LINES, part === 'voice' ? { music: 0 } : {}), x = new Float32Array(SECONDS * COMPARE_RATE);
+  for (let i = 0; i < x.length; i++) { const t = i / COMPARE_RATE - Number(late ?? 0), a = Math.floor((t - (Number(take) - 1) * (0.5 + 0.35 * Math.sin(t / 3))) * 44100); x[i] = ((s.L[a] ?? 0) + (s.R[a] ?? 0)) / 2 + (part === 'voice' ? 0 : shaker(a)); } sounds.set(name, x); return x;
+}
 const MIME: Record<string, string> = { wav: 'audio/wav', mp3: 'audio/mpeg', flac: 'audio/flac' };
 const studied = (seconds: number): Studied => ({ report: { durationSec: seconds, tempo: 120, tempoConfidence: 1, feel: 'straight', key: 'C major', keyConfidence: 1, chords: [{ start: 0, end: seconds, chord: 'C' }], progression: ['C', 'F'], sections: [{ start: 0, end: seconds, label: 'Verse', energy: 0.5 }], energy: [0.5, 0.6], dynamicRange: 8, loudness: -14, brightness: 0.5, percussiveness: 0.4, mood: ['warm'], arc: 'steady', vocalShare: 0.5 }, peaks: [0.1, 0.5], features: { beats: [] } as any });
 export const standIn = (o: Partial<Engine> = {}): Engine => {
-  const read = async (f: Blob) => { const [k, ext, sec, name] = (await f.text()).split('|'); if (k !== 'AUDIO') throw Object.assign(new Error('Please choose an audio file: MP3, WAV, FLAC, M4A, OGG or AAC.'), {}); return { ext, sec: Number(sec), name }; };
+  const read = async (f: Blob) => { const text = await f.text(), [k, ext, sec, name] = text.slice(Math.max(0, text.indexOf('AUDIO|'))).split('|'); if (k !== 'AUDIO') throw Object.assign(new Error('Please choose an audio file: MP3, WAV, FLAC, M4A, OGG or AAC.'), {}); return { ext, sec: Number(sec), name }; };
   return {
     async identify(f) { const a = await read(f); return { ext: `.${a.ext}`, mime: MIME[a.ext], duration: a.sec, codec: a.ext, sampleRate: 44100, channels: 2 }; }, async picture() { return { mime: 'image/png', still: true, duration: null, width: 10, height: 10 }; },
     async study(f) { return studied((await read(f)).sec); }, async inspect(f) { return { ...studied((await read(f)).sec), qc: { verdict: 'pass', checks: [] } }; },
     async toMp3(f) { const a = await read(f); return new Blob([`AUDIO|mp3|${a.sec}|${a.name} copy ${crypto.randomUUID()}`]); }, // never twice the same bytes, like a real encoder on another machine
     async synchronize(i) { return { lines: parseLyrics(i.lyrics).map((l, n) => ({ id: crypto.randomUUID(), text: l.text, section: l.section, start: 5 + n * 4, end: 8 + n * 4, words: spreadWords(l.text, 5 + n * 4, 8 + n * 4), origin: 'estimated' as const, confidence: 0.5 })), method: 'stand-in', confidence: 0.5 }; },
+    timer: TIMER, async sound(f) { return soundOf((await read(f)).name); },
+    async time(i) { return { lines: parseLyrics(i.lyrics).map((l, n) => ({ id: crypto.randomUUID(), text: l.text, section: l.section, start: 6 + n * 5, end: 9 + n * 5, words: spreadWords(l.text, 6 + n * 5, 9 + n * 5), origin: 'voice' as const, confidence: 0.9 })), unsung: [], method: 'Timed on the singer of this version', confidence: 0.9 }; },
     async video(o2) { o2.onProgress(0.5); return { file: new Blob(['VIDEO']), mime: 'video/mp4', duration: o2.show.duration, thumbnail: new Blob(['JPEG']) }; }, ...o,
   };
 };
@@ -59,7 +80,7 @@ export async function device(o: { account?: Account; engine?: Partial<Engine>; p
   const store = await import('../../src/artifact/store.ts'), { createStudio } = await import('../../src/artifact/studio.ts'), { startWorker } = await import('../../src/artifact/jobs.ts'), { startAccount } = await import('../../src/artifact/cloud.ts'), cloud = await import('../../src/artifact/cloud.ts'), backup = await import('../../src/artifact/backup.ts'), engine = standIn(o.engine);
   await store.open(); const studio = createStudio(engine); startWorker(engine); startAccount(o.pause ?? 30);
   const d = {
-    store, cloud, backup, get: (path: string): Promise<any> => studio.request('GET', path), call: (method: string, path: string, body?: unknown): Promise<any> => studio.request(method, path, body), send: (path: string, f: File, fields?: Record<string, string>): Promise<any> => studio.upload(path, f, undefined, fields),
+    store, cloud, backup, get: (path: string): Promise<any> => studio.request('GET', path), call: (method: string, path: string, body?: unknown): Promise<any> => studio.request(method, path, body), send: (path: string, f: File | File[], fields?: Record<string, string>): Promise<any> => studio.upload(path, f, undefined, fields),
     song: (id: string): Promise<any> => d.get(`/api/projects/${id}`), act: (id: string, action: string) => d.call('POST', '/api/projects/actions', { ids: [id], action }), account: () => store.getLists().account,
     async until(what: string, f: () => unknown, ms = 8000) { const t = Date.now(); for (;;) { const r = await f(); if (r) return r; if (Date.now() - t > ms) throw new Error(`Never happened: ${what}`); await new Promise((x) => setTimeout(x, 10)); } },
     /** A song as far as the user wants it, with everything done through the same addresses the screens use. */

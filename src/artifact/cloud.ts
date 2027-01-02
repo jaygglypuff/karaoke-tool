@@ -8,7 +8,7 @@
 import { SongSchema } from './backup.ts';
 import { account, type Db, type Doc } from './claude.ts';
 import { advance } from './rules.ts';
-import { allSongs, alone, clear, dropSong, editLists, getLists, getSong, has, listen, receive, textOf, type Song, type Text } from './store.ts';
+import { allSongs, alone, clear, dropSong, editLists, filesOf, getLists, getSong, has, listen, receive, textOf, type Song, type Text } from './store.ts';
 
 const LIMIT = 240_000, size = (x: unknown) => new TextEncoder().encode(JSON.stringify(x)).length;
 /** A document may hold 256 KB. A song with very many versions leaves out the ones that are not in use; merging keeps them where they are. */
@@ -21,7 +21,7 @@ const join = <T extends { id: string }>(theirs: T[], mine: T[] = []) => [...mine
 export function merge(mine: Song | undefined, text: Text, changed: number, here: (id: string | null | undefined) => boolean): Song {
   const at = new Date(changed).toISOString(), covers = join(text.covers.map((c) => { const m = mine?.covers.find((x) => x.id === c.id); return m && (m.status !== 'ready' || here(m.mp3_asset_id)) ? { ...m, approved_at: c.approved_at ?? m.approved_at } : c; }), mine?.covers).sort((a, b) => a.version_no - b.version_no);
   const s: Song = { status: 'waiting', status_note: null, analyses: {}, renders: [], jobs: [], ...mine, ...text, covers, prompts: join(text.prompts, mine?.prompts).sort((a, b) => a.created_at.localeCompare(b.created_at)), syncs: { ...mine?.syncs, ...text.syncs }, updated_at: at, changed };
-  const used = new Set([s.source_asset_id, ...covers.flatMap((c) => [c.mp3_asset_id, c.lossless_asset_id])]); s.assets = { ...Object.fromEntries(Object.entries(text.assets).filter(([k]) => used.has(k))), ...mine?.assets };
+  const used = new Set([s.source_asset_id, ...covers.flatMap(filesOf)]); s.assets = { ...Object.fromEntries(Object.entries(text.assets).filter(([k]) => used.has(k))), ...mine?.assets };
   const away = [s.source_asset_id, covers.find((c) => c.id === s.cover_id && c.status === 'ready')?.mp3_asset_id].filter((x): x is string => !!x && !here(x)); if (away.length) s.away = away; else delete s.away;
   return s;
 }

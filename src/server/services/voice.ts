@@ -27,6 +27,7 @@ export async function takeApart(song: string, dir: string, o: Options & { words?
 }
 /** Uses what another program made of the song instead: the music, and the singer if it is there. */
 export const layStems = (x: Omit<Laying, 'task' | 'dir'>, dir: string, o: Options) => listening<Laid>({ task: 'stems', ...x, dir }, o);
-export const timeOnSinger = (voice: string, lyrics: string, duration: number, o: Options) => listening<ReturnType<typeof timeOnVoice>>({ task: 'time', voice, lyrics, duration }, o);
+/** `music` is for a whole song instead of a voice: its music alone, so that the singer can be found from the two. */
+export const timeOnSinger = (voice: string, lyrics: string, duration: number, { music, ...o }: Options & { music?: string }) => listening<ReturnType<typeof timeOnVoice>>({ task: 'time', voice, music, lyrics, duration }, o);
 /** Tells what files that came together are, and which version they belong to. It compares whole songs, so it has a process of its own: the web server goes on answering. */
 export const sortParts = (files: Sorting['files'], versions: Sorting['versions'], only?: number) => work<Part[] | string>({ task: 'sort', files, versions, only }, { signal: AbortSignal.timeout(120_000) });

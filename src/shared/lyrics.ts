@@ -122,6 +122,11 @@ export function retime(l: Line, start: number, end: number): Line {
   const k = (end - start) / Math.max(0.001, l.end - l.start), s0 = l.start;
   return { ...l, start: round(start), end: round(end), origin: 'manual', confidence: 1, words: l.words.map((w) => ({ ...w, start: round(start + (w.start - s0) * k), end: round(start + (w.end - s0) * k) })) };
 }
+/** The same timing for a file that starts a little later, or earlier if `by` is negative. */
+export function shift(lines: Line[], by: number, duration: number): Line[] {
+  const at = (t: number) => round(Math.max(0, Math.min(duration, t + by))), move = <T extends { start: number | null; end: number | null }>(x: T): T => (x.start === null || x.end === null ? x : { ...x, start: at(x.start), end: at(x.end) });
+  return lines.map((l) => ({ ...move(l), words: l.words.map(move) }));
+}
 /** A part without singing, added by hand. It lasts until something else begins; inside another marker it takes over from there. */
 export function addMarker(lines: Line[], text: string, at: number, duration: number): { lines: Line[]; id: string } {
   const sung = lines.find((l) => !l.cue && l.start !== null && l.start <= at && l.end! > at), from = Math.min(sung ? sung.end! : at, duration - 0.5), to = Math.min(duration, ...lines.filter((l) => l.start !== null && l.start > from).map((l) => l.start!)), id = newId();

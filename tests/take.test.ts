@@ -1,7 +1,7 @@
 /** Whether two files are the same take, and how far one lies behind the other. The sounds are made here, so the answers are known. */
 import { describe, expect, test } from 'vitest';
 import { makeFft } from '../src/shared/dsp.ts';
-import { compareTakes, looksLikeVoice, shifted, stemRole } from '../src/shared/take.ts';
+import { compareTakes, looksLikeVoice, shifted, singerOf, stemRole } from '../src/shared/take.ts';
 
 const RATE = 8000, rnd = (seed: number) => () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 2 ** 32; };
 /** A band: drums, bass and chords, with the small differences in time and strength that make each take its own. */
@@ -32,6 +32,16 @@ function remade(x: Float32Array) {
   return out;
 }
 const A = band(80, 1), V = singer(80, 2), SUNG = mix(A, V);
+
+describe('the singer alone, from a song and its music', () => {
+  /** 1 if two sounds are the same but for their loudness. */
+  const like = (a: Float32Array, b: Float32Array) => { let ab = 0, aa = 0, bb = 0; for (let i = 0; i < a.length; i++) { ab += a[i] * b[i]; aa += a[i] ** 2; bb += b[i] ** 2; } return ab / Math.sqrt(aa * bb); }, power = (x: Float32Array, from: number, to: number) => { let e = 0; for (let i = Math.round(from * RATE); i < to * RATE; i++) e += x[i] ** 2; return e; };
+  test.each<[string, Float32Array, number]>([['as it is in the song', A, 0], ['much quieter', louder(A, 0.4), 0], ['louder, and 40 ms behind', late(louder(A, 1.7), 0.04), 0.04], ['a little early', late(A, -0.0261), -0.0261]])('the music is %s', (_, music, by) => {
+    const x = singerOf(SUNG, music, by, RATE); expect(x).toHaveLength(SUNG.length); expect(like(x, V)).toBeGreaterThan(0.96); expect(power(x, 0.2, 1.8) / power(SUNG, 0.2, 1.8), 'before the singer starts, hardly anything is left').toBeLessThan(0.01); // a file that starts too late lacks the very first beat
+  });
+  test('the waves need not lie on each other exactly', () => { const x = singerOf(SUNG, late(A, 0.002), 0, RATE); expect(like(x, V)).toBeGreaterThan(0.9); expect(like(SUNG, V), 'for comparison').toBeLessThan(0.8); });
+  test('a shorter file, and silence, do no harm', () => { const x = singerOf(SUNG, A.subarray(0, 40 * RATE), 0, RATE); expect(like(x.subarray(0, 39 * RATE), V.subarray(0, 39 * RATE))).toBeGreaterThan(0.96); expect(singerOf(new Float32Array(RATE * 5), new Float32Array(RATE * 5), 0, RATE).every((v) => v === 0)).toBe(true); });
+});
 
 describe('the same take', () => {
   test.each([0, 0.0261, -0.05, 1.2])('the music of a sung version is recognized, %s s late', (by) => { const c = compareTakes(SUNG, late(louder(A, 0.6), by), RATE)!; expect(c).not.toBeNull(); expect(Math.abs(c.late - by)).toBeLessThan(0.001); });

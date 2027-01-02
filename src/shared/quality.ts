@@ -8,7 +8,7 @@ export interface Measured {
   /** Stretches below -55 dB of at least 2.5 s. */ gaps: readonly (readonly [number, number])[];
   /** Level of the last 0.4 s in dB with the channels added up, as loudness is, so that the two can be compared. */ endLevel: number;
   warnings?: string[];
-  /** The words are timed on the singer of this very version, so its length need not be that of the recording. */ sung?: boolean;
+  /** The words are timed on the singer of this very version, so its length need not be that of the recording. Left out for what the studio has ordered itself. */ sung?: boolean;
   /** Seconds of words that were heard in the music, if it was listened to. */ words?: number;
 }
 /** Technical checks. They find broken files, not bad music: a person still has to listen. */
@@ -28,7 +28,7 @@ export function grade(m: Measured): Qc {
   const cut = m.endLevel > m.integrated - 3;
   add('ending', 'Complete ending', cut ? 'warn' : 'pass', cut ? 'The track is still at full level when it stops. It may be cut off.' : 'Ends with a decay or fade');
   if (m.words !== undefined) add('instrumental', 'No singer left', m.words ? 'warn' : 'pass', m.words ? `Words can still be heard for about ${Math.max(1, Math.round(m.words))} s. Listen for them.` : 'No words are heard in the music');
-  else add('instrumental', 'Instrumental only', 'unknown', 'Requested without lyrics, which ACE Music documents as instrumental. Not verified by ear: please listen for stray vocals.');
+  else add('instrumental', 'Instrumental only', 'unknown', m.sung === undefined ? 'Requested without lyrics, which ACE Music documents as instrumental. Not verified by ear: please listen for stray vocals.' : 'Nobody has listened for a singer yet. Please do, all the way through.');
   for (const w of m.warnings ?? []) add('ace', 'ACE Music note', 'warn', w);
   return { verdict: worst(checks), checks, loudness: m.integrated, truePeak: m.truePeak, duration: m.duration };
 }

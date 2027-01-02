@@ -1,10 +1,13 @@
 /** The heavy work, done by the browser itself: reading, measuring and encoding. Nothing leaves the device. */
+import { LISTEN_RATE } from '../shared/align.ts';
+import { COMPARE_RATE } from '../shared/parts.ts';
 import { RATE } from '../shared/pcm.ts';
 import { grade } from '../shared/quality.ts';
 import type { measure } from '../shared/measure.ts';
 import { Final, Unreachable, type AudioInfo, type Engine, type Studied } from './engine.ts';
 import type { Face, VideoDone } from './video.worker.ts';
 import type { AnalysisDone } from './analysis.worker.ts';
+import type { TimerDone, TimerOrder } from './timer.worker.ts';
 
 const part = <T,>(p: Promise<T>) => p.catch(() => { throw new Unreachable(); });
 /** Reads and writes sound and video files. Too big to hold up the first screen. */
@@ -26,7 +29,7 @@ async function decode(file: Blob, rate: number): Promise<Float32Array<ArrayBuffe
   const b = await new OfflineAudioContext(2, 1, rate).decodeAudioData(await file.arrayBuffer()).catch(() => { throw new Final(UNREADABLE); });
   return Array.from({ length: Math.min(2, b.numberOfChannels) }, (_, i) => b.getChannelData(i));
 }
-const buffers = (ch: Float32Array<ArrayBuffer>[]) => ch.map((c) => c.buffer);
+const buffers = (ch: Float32Array<ArrayBuffer>[]) => ch.map((c) => c.buffer), mono = async (file: Blob, rate: number) => { const [a, b] = await decode(file, rate); return b ? a.map((v, i) => (v + b[i]) / 2) : a; };
 async function identify(file: Blob): Promise<AudioInfo> {
   const m = await lib(), input = new m.Input({ source: new m.BlobSource(file), formats: m.ALL_FORMATS });
   try {
@@ -50,7 +53,8 @@ const PICTURES: [string, (b: Uint8Array) => boolean][] = [['image/png', (b) => b
 
 export const engine: Engine = {
   identify, study: async (f, signal) => { const { measured: _, ...r } = await study(f, signal); return r; },
-  async inspect(f, expected, signal) { const { measured, ...r } = await study(f, signal); return { ...r, qc: grade({ ...measured, expected, errors: 0 }) }; },
+  async inspect(f, { expected, sung }, signal) { const { measured, ...r } = await study(f, signal); return { ...r, qc: grade({ ...measured, expected, sung, errors: 0 }) }; },
+  sound: (f) => mono(f, COMPARE_RATE),
   async picture(file, logo) {
     const b = new Uint8Array(await file.slice(0, 12).arrayBuffer()), mime = PICTURES.find(([, is]) => is(b))?.[0], sorry = () => new Final(logo ? 'Use a PNG, JPEG or WebP image for the logo.' : 'Use a PNG, JPEG or WebP image, or an MP4, MOV or WebM video.');
     if (mime) { const i = await createImageBitmap(file).catch(() => { throw sorry(); }), r = { mime, still: true, duration: null, width: i.width, height: i.height }; i.close(); return r; } if (logo) throw sorry();
@@ -63,6 +67,11 @@ export const engine: Engine = {
     await out.finalize(); return new Blob([target.buffer!], { type: 'audio/mpeg' });
   },
   synchronize: (input, signal) => analysis('sync', { input }, [], signal),
+  timer: { file: 'model_quantized.onnx', url: 'https://huggingface.co/Xenova/wav2vec2-base-960h/resolve/a19f851b3d42865797e410752b4c570c871e4825/onnx/model_quantized.onnx?download=true', bytes: 95_286_046, sha256: 'cd5040c147381580ed73258143dd8e0c28e800a09e74ee42ee2b3e8cb4d760a3' },
+  async time({ voice, music, ...rest }, signal, onProgress) {
+    const x = await mono(voice, LISTEN_RATE), y = music && { sound: await mono(music.file, LISTEN_RATE), late: music.late };
+    return task<TimerDone>(new Worker(new URL('./timer.worker.ts', import.meta.url), { type: 'module' }), { voice: x, music: y, ...rest } satisfies TimerOrder, buffers(y ? [x, y.sound] : [x]), signal, onProgress);
+  },
   async video({ show, audio, background, logo, preview, signal, onProgress }) {
     if (typeof OffscreenCanvas === 'undefined' || typeof VideoEncoder === 'undefined') throw new Final('This browser cannot make videos. Open the page in a current version of Chrome, Edge or Safari.');
     const t = show.design.type, ch = await decode(audio, 48_000);

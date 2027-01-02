@@ -2,6 +2,7 @@
 import { ApiError, refresh } from '../web/api.ts';
 import { ARRANGER, ArrangementOut, arrangerRequest, type Arrangement, type ArrangeInput } from '../shared/arrange.ts';
 import { withoutExt } from '../shared/names.ts';
+import { STYLE_ROOM } from '../shared/style.ts';
 import { zip } from './zip.ts';
 
 type Problem = { code?: string; reason?: string; message?: string };
@@ -23,7 +24,7 @@ const SAY: Record<string, string> = { rate_limited: 'Claude is busy with earlier
 /** Call this from a click: the first time, Claude's app asks the user for permission. */
 export async function write(i: ArrangeInput): Promise<Arrangement> {
   try {
-    const r = ArrangementOut.safeParse(await sample!.json(`${ARRANGER}\n\n${arrangerRequest(i)}\n\nReply with only a JSON object with these four string fields:\n{"name": "two to four words naming the direction", "caption": "the production description, in English, 700 to 1500 characters", "exclusions": "comma-separated things to avoid", "reasoning": "one or two plain sentences telling the user why this suits this song"}`, { cache: false }));
+    const r = ArrangementOut.safeParse(await sample!.json(`${ARRANGER}\n\n${arrangerRequest(i)}\n\nReply with only a JSON object with these four string fields:\n{"name": "two to four words naming the direction", "caption": "the production description, in English, 500 to ${STYLE_ROOM} characters", "exclusions": "comma-separated things to avoid", "reasoning": "one or two plain sentences telling the user why this suits this song"}`, { cache: false }));
     if (!r.success || r.data.caption.trim().length < 20) throw { code: 'invalid_json' }; const o = r.data; return { name: o.name.trim().slice(0, 80) || 'Written by Claude', caption: o.caption.trim().slice(0, 1800), exclusions: o.exclusions.trim().slice(0, 400), reasoning: o.reasoning.trim().slice(0, 600), author: 'claude' };
   } catch (e) {
     const { code = '', reason } = e as Problem; if (NEVER.includes(code)) { sample = null; void refresh('/api/status'); throw new ApiError(`Claude may not write in this page, so the built-in writer is used.${code === 'not_granted' ? ' Reload the page to be asked again.' : ''}`, 403, code); }

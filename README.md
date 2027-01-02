@@ -57,7 +57,7 @@ Claude gets a link to your recording that works for two hours. It cannot confirm
 
 ### If you still hear the singer
 
-The studio takes the singer out with a free model on your own server. For a cleaner result, have the song split elsewhere and add the files under **Still hear the singer?** on the Cover tab. They take the place of the instrumental, and your words, timing and design stay.
+The studio takes the singer out with a free model on your own server. For a cleaner result, have the song split elsewhere and add the files under **Still hear the singer?** on the Cover tab. They take the place of the instrumental, and your words, timing and design stay. The instrumental file alone is enough.
 
 - **ACE Music** splits its own songs: in your Library, open the song's menu, choose **Get stems**, then **Vocal and Instrumental** (5 credits), and download all as a ZIP.
 - **[Stem Fission](https://huggingface.co/spaces/mrfakename/stem-fission)** is free: upload the version with the singer and pick "Vocals and instrumental".
@@ -72,26 +72,30 @@ You can run several chats at once. Each one takes its own songs, so none is made
 
 The studio also exists as a Claude artifact: a page that opens in Claude. It uses your ACE Music and Claude plans and nothing else, so there is no extra bill.
 
-1. Add a recording you may use and confirm your rights. The page finds its tempo, key and chords, and describes the cover for ACE Music.
-2. Save a copy of the recording, open [acemusic.ai](https://acemusic.ai), upload it there as the source of a cover and paste the description.
-3. Drop the finished instrumental on the song's page. It is checked, you listen to it and approve it.
-4. Add the lyrics, correct the timing, choose a design and render the MP4.
+1. Add a recording you may use and confirm your rights. The page finds its tempo, key and chords, and writes the style of the cover.
+2. On [acemusic.ai](https://acemusic.ai), have that recording sung as a cover in this style. The page shows each step. Download the version you like as MP3.
+3. In its **⋯** menu there, choose **Get stems**, then **Vocal and Instrumental** (5 credits), and download all as a ZIP.
+4. Drop both files on the song's page. They are checked and put in place, and the MP3 brings its words along.
+5. Listen and approve, read the words while you listen, choose a design and render the MP4.
+
+To time the words on the singer, the page needs one free file of 95 MB, once on each device. It tells you where to get it and where to add it. Claude does not let a page bring such a file along. Without it, the times are an estimate, and the page says so.
 
 | | On a server | Inside Claude |
 |---|---|---|
 | Keeps working when everything is closed | Yes | No, keep the page open |
-| Covers | Claude orders and delivers them, or the ACE Music API | You carry two files to and from acemusic.ai |
+| Covers | Claude orders and delivers them, or the ACE Music API | You make them on acemusic.ai and carry the files across |
+| Taking the singer out | By itself | With ACE Music's **Get stems**, or the free page of Stem Fission |
 | Many songs | Lists of hundreds | A few at a time |
 | Drive, Dropbox, OneDrive, YouTube, Facebook | Yes | No, you download the files |
 | Where songs are kept | Your server and bucket | This browser, and a copy of the words, timing and design in your Claude account |
 
-Recordings, instrumentals and videos stay in that one browser, and they are gone if its data is cleared. Use **Settings > Save a backup** for anything you want to keep.
+Recordings, covers and videos stay in that one browser, and they are gone if its data is cleared. Use **Settings > Save a backup** for anything you want to keep.
 
 An artifact is private until its owner shares it, and everyone who opens it has their own songs. To put your own copy in Claude, run `npm run build:artifact` and ask Claude Code to publish the folder `dist-artifact` as an artifact that may use `sample`, `downloads`, `db` and `user`.
 
 ## Install with Docker
 
-You need Docker with Compose. Plan for at least 4 CPU cores and 6 GB of memory. Rendering and taking out the singer use every core you give them. The image is about 2.5 GB, a third of it the two models.
+You need Docker with Compose. Plan for at least 4 CPU cores and 6 GB of memory. Rendering and taking out the singer use every core you give them. The image is about 2 GB, and 0.8 GB of that is the two models.
 
 ```sh
 cp .env.example .env
@@ -177,4 +181,4 @@ The tests start the real API and worker on throwaway databases. They replace the
 
 The app records how you hold the rights to each recording, and asks again before publishing. A new arrangement does not clear the composition: publishing a cover usually needs a licence, and a lyric video usually needs a synchronization licence as well. It does not download from streaming services or copy lyrics from websites. The words are those that ACE Music hears in your own recording, or those you give it.
 
-The models that come with the server are free to use under the Apache 2.0 licence: [Mel-Band RoFormer "Duality"](https://huggingface.co/musetric/aname-mel-band-roformer-duality-onnx) takes the singer out, and [omniASR CTC 300M](https://huggingface.co/SajayR/omniasr-ctc-300m-forced-aligner) times the words.
+The models that come with the server are free to use under the Apache 2.0 licence: [Mel-Band RoFormer "Duality"](https://huggingface.co/musetric/aname-mel-band-roformer-duality-onnx) takes the singer out, and [omniASR CTC 300M](https://huggingface.co/SajayR/omniasr-ctc-300m-forced-aligner) times the words. The file you add to the version inside Claude is [wav2vec2-base-960h](https://huggingface.co/Xenova/wav2vec2-base-960h), under the same licence.
