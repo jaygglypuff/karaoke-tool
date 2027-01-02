@@ -1,18 +1,19 @@
 /** Making a cover, and listening to it: with its singer, and without. */
 import { useEffect, useState } from 'react';
-import { Check as Tick, CircleCheck, CircleHelp, CircleX, Download, Plus, RotateCcw, TriangleAlert, Upload } from 'lucide-react';
+import { Check as Tick, CircleCheck, CircleHelp, CircleX, Download, Plus, RotateCcw, Sparkles, TriangleAlert, Upload } from 'lucide-react';
 import { sungStyle } from '../../shared/style.ts';
 import type { QcCheck } from '../../shared/types.ts';
 import { ago, filePath, platform, post, refresh, toast, upload, useAct } from '../api.ts';
 import { Compare } from '../audio.tsx';
 import { AUDIO, Bar, Button, Check, Confirm, Drop, Empty, Note, Save } from '../ui.tsx';
-import { AskClaude, CopyText, Step } from './claude.tsx';
+import { AskClaude, CopyText, Step, useClaude } from './claude.tsx';
 import { useTimer, WordTimer } from './timer.tsx';
 
 /** Covers made on the user's own ACE Music plan: by Claude in a chat, or by hand. */
 export function MakeWithClaude({ p, cur, follow }: { p: any; cur: any; follow: () => void }) {
-  const name = [p.song.title, p.song.artist].filter(Boolean).join(' by ');
-  return <section className="panel step"><h2>{p.aceReady ? 'Or use your ACE Music plan' : p.covers.length ? 'Make another version' : 'Make the cover'}</h2><p>Claude has ACE Music sing a cover of your recording, with its melody and about its length. The studio then takes the singer out and times the words.</p><AskClaude text={`Use the Karaoke Cover Studio and ACE Music connectors to make a cover of "${name}" and deliver it to the studio.`} />
+  const cl = useClaude(), name = [p.song.title, p.song.artist].filter(Boolean).join(' by '), ask = useAct(() => post(`/api/projects/${p.id}/claude`, { do: 'cover' }), { refresh: ['/api/projects', '/api/claude'] }), has = p.ask_cover_at || p.by_itself || (p.making_until && new Date(p.making_until) > new Date());
+  return <section className="panel step"><h2>{p.aceReady ? 'Or use your ACE Music plan' : p.covers.length ? 'Make another version' : 'Make the cover'}</h2><p>Claude has ACE Music sing a cover of your recording, with its melody and about its length. The studio then takes the singer out and times the words.</p>
+    {!cl?.task ? <AskClaude text={`Use the Karaoke Cover Studio and ACE Music connectors to make a cover of "${name}" and deliver it to the studio. Its page there is ${location.origin}/projects/${p.id}`} /> : has ? <p className="dim">Claude takes care of it. You do not have to do anything.</p> : <div className="row wrap"><Button kind="primary" icon={<Sparkles size={16} />} busy={ask.isPending} onClick={() => ask.mutate()}>Have Claude make it</Button><span className="dim">About 4 ACE Music credits</span></div>}
     <details><summary>Make it yourself at ACE Music</summary><ByHand p={p} cur={cur} /></details><AddCover p={p} follow={follow} /></section>;
 }
 /** The artifact version cannot reach ACE Music itself, so the user carries the files across. */

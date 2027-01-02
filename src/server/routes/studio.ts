@@ -15,6 +15,7 @@ import { configured, PROVIDER_NAME } from '../services/connect.ts';
 import { draftMetadata, Metadata, metadataProblems } from '../services/publish.ts';
 import { STYLES } from '../../shared/arrange.ts';
 import { attachSource } from '../jobs/handlers.ts';
+import { claudeState, dropTask, goOn, saveTask, setAuto } from '../jobs/auto.ts';
 import { advance } from '../jobs/pipeline.ts';
 import { enqueue } from '../jobs/queue.ts';
 import { DesignSchema, RightsSchema, SettingsSchema } from '../../shared/schema.ts';
@@ -38,6 +39,15 @@ export function studioRoutes(app: FastifyInstance) {
     await q(`INSERT INTO user_secrets (user_id,name,ciphertext,hint) VALUES ($1,'ace',$2,$3) ON CONFLICT (user_id,name) DO UPDATE SET ciphertext=$2, hint=$3, updated_at=now()`, [r.user.id, seal(key), `…${key.slice(-4)}`]); await audit(r.user.id, 'ace_key.saved'); for (const p of await q(`SELECT id FROM projects WHERE user_id=$1 AND status='awaiting_cover'`, [r.user.id])) await advance(p.id); return { ok: true };
   });
   app.delete('/api/secrets/ace', async (r) => { await q(`DELETE FROM user_secrets WHERE user_id=$1 AND name='ace'`, [r.user.id]); await audit(r.user.id, 'ace_key.removed'); return { ok: true }; });
+
+  // ---- Claude works without being asked. The key of the task goes in and never comes out again. ----
+  app.get('/api/claude', async (r) => claudeState(r.user.id));
+  app.put('/api/claude', async (r) => {
+    limit(`claude:${r.user.id}`, 30, 600); const b = z.object({ address: z.string().max(4000), token: z.string().max(4000), on: z.boolean(), agreed: z.boolean(), perDay: z.number().int().min(1).max(50) }).partial().parse(r.body);
+    if (b.address !== undefined || b.token !== undefined) await saveTask(r.user.id, b.address ?? '', b.token ?? ''); if (b.on !== undefined || b.perDay !== undefined) await setAuto(r.user.id, b); return { ok: true };
+  });
+  app.delete('/api/claude', async (r) => { await dropTask(r.user.id); return { ok: true }; });
+  app.post('/api/claude/go', async (r) => { limit(`claude:${r.user.id}`, 30, 600); await goOn(r.user.id); return { ok: true }; });
 
   // ---- discovery ----
   app.get('/api/discover', async (r) => { limit(`disc:${r.user.id}`, 60, 60); const b = z.object({ title: z.string().trim().min(1, 'Enter a song title.').max(200), artist: z.string().trim().max(200).optional(), album: z.string().trim().max(200).optional(), year: z.coerce.number().int().min(1000).max(2100).optional().or(z.literal('').transform(() => undefined)), version: z.string().trim().max(100).optional() }).parse(r.query); return search(b); });

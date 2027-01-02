@@ -44,7 +44,7 @@ test('Claude connects with OAuth and cannot be impersonated', async () => {
   const k = await code(), ok = await swap(k); expect(ok.status).toBe(200); tokens = await ok.json(); expect((await swap(k)).status).toBe(400);
   const next = await (await form({ grant_type: 'refresh_token', refresh_token: tokens.refresh_token, client_id: app })).json() as any; expect(next.refresh_token).not.toBe(tokens.refresh_token); tokens = next; await expect((await form({ grant_type: 'refresh_token', refresh_token: 'nope', client_id: app })).json()).resolves.toMatchObject({ error: 'invalid_grant' });
   expect((await fetch(`${s.url}/api/me`, { headers: { authorization: `Bearer ${tokens.access_token}` } })).status).toBe(401); expect((await fetch(`${s.url}/api/me`, { headers: { 'x-kcs-inside': 'guess.1' } })).status).toBe(401);
-  for (const mode of ['legacy', { pin: '2026-07-28' }]) { const m = await connect(tokens.access_token, { versionNegotiation: { mode } }); expect((await m.listTools()).tools.map((t) => t.name).sort()).toEqual(['add_songs', 'deliver_cover', 'get_song', 'list_songs', 'render_video', 'report_problem', 'save_arrangement', 'save_details', 'save_lyrics', 'start_cover']); await m.close(); }
+  for (const mode of ['legacy', { pin: '2026-07-28' }]) { const m = await connect(tokens.access_token, { versionNegotiation: { mode } }); expect((await m.listTools()).tools.map((t) => t.name).sort()).toEqual(['add_songs', 'deliver_cover', 'get_song', 'list_songs', 'next_task', 'render_video', 'report_problem', 'save_arrangement', 'save_details', 'save_lyrics', 'start_cover']); await m.close(); }
   mcp = await connect(tokens.access_token); expect(mcp.getInstructions()).toMatch(/ACE Music/); expect((await c.get('/api/status')).claudeConnected).toBe(true);
 });
 

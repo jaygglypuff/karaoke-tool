@@ -6,8 +6,9 @@ import { assertEnv, env } from './env.ts';
 import { migrate, one, pool, q, type Row } from './db.ts';
 import { FatalError, Later, UserError } from './util.ts';
 import { claim, heartbeat, PIPELINE, progress, recover } from './jobs/queue.ts';
-import { handlers } from './jobs/handlers.ts';
+import { handlers, renewArrangements } from './jobs/handlers.ts';
 import { advance, onJobFailed, releaseForgotten } from './jobs/pipeline.ts';
+import { endQuiet, songLost, startDue } from './jobs/auto.ts';
 
 const me = `${hostname()}-${process.pid}-${randomUUID().slice(0, 6)}`;
 const pace = env.test ? 0.05 : 1; // tests wait less between polls
@@ -55,7 +56,7 @@ async function housekeeping() {
   while (!stopping) {
     try {
       for (const j of await recover()) { log({ level: 'warn', job: j.id, outcome: 'recovered after lost worker' }); if (j.status === 'failed') await onJobFailed(j, j.error); if (j.project_id) await advance(j.project_id); }
-      for (const id of await releaseForgotten()) log({ level: 'warn', project: id, outcome: 'cover started in a chat but never delivered' });
+      for (const id of await releaseForgotten()) { log({ level: 'warn', project: id, outcome: 'cover started in a chat but never delivered' }); await songLost(id); }
       // A project that should be moving but has no job (a crash between two commits) is picked up again.
       for (const p of await q(`SELECT p.id FROM projects p WHERE NOT p.paused AND NOT p.cancelled AND p.making_until IS NULL AND p.status IN ('waiting','researching','analyzing','generating','synchronizing','rendering') AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.project_id=p.id AND j.status IN ('queued','running') AND j.type=ANY($1)) LIMIT 50`, [PIPELINE])) await advance(p.id);
       await q(`DELETE FROM sessions WHERE expires_at<now()`); await q(`DELETE FROM oauth_states WHERE expires_at<now()`); await q(`DELETE FROM app_tokens WHERE expires_at<now()`); await q(`DELETE FROM app_grants g WHERE created_at<now()-interval '1 day' AND NOT EXISTS (SELECT 1 FROM app_tokens t WHERE t.grant_id=g.id)`); await q(`DELETE FROM jobs WHERE status IN ('done','dismissed') AND finished_at<now()-interval '30 days'`);
@@ -65,12 +66,17 @@ async function housekeeping() {
     for (let i = 0; i < 20 && !stopping; i++) await new Promise((r) => setTimeout(r, env.test ? 100 : 1000));
   }
 }
+/** Calls Claude when there is work for it. A loop of its own, so that a song does not wait for the clean-up. */
+async function callClaude() {
+  while (!stopping) { try { await endQuiet(); await startDue(); } catch (e: any) { log({ level: 'error', error: `starting Claude: ${e.message}` }); } await new Promise((r) => setTimeout(r, env.test ? 250 : 5000)); }
+}
 function stop() { if (stopping) return; stopping = true; log({ outcome: 'stopping' }); setTimeout(() => active.forEach((a) => a.abort()), 2000).unref(); setTimeout(() => process.exit(0), 20_000).unref(); }
 
 assertEnv();
 if (process.env.RUN_MIGRATIONS !== 'false') await migrate();
 process.on('SIGTERM', stop); process.on('SIGINT', stop);
+const renewed = await renewArrangements().catch((e) => (log({ level: 'error', error: `old arrangements: ${e.message}` }), 0)); if (renewed) log({ outcome: 'arrangements written anew for a sung cover', count: renewed });
 log({ outcome: 'started', io: env.workerIo, cpu: env.workerCpu, renderProcesses: env.renderProcesses });
-await Promise.all([lane('io', env.workerIo), lane('cpu', env.workerCpu), lane('voice', 1), housekeeping()]);
+await Promise.all([lane('io', env.workerIo), lane('cpu', env.workerCpu), lane('voice', 1), housekeeping(), callClaude()]);
 await pool.end();
 process.exit(0);

@@ -33,7 +33,7 @@ export function nextStep(s: Snapshot): Step {
   if (!s.analyzed) return { status: 'analyzing', enqueue: 'analyze' };
   if (s.detailWanted && s.api) return { status: 'analyzing', enqueue: 'detail' };
   if (!s.prompt) return { status: 'analyzing', enqueue: 'arrange' };
-  if (!s.api && (!s.cover || s.cover.status === 'failed')) return s.making ? { status: 'generating', note: 'Claude is making this cover with ACE Music.' } : { status: 'awaiting_cover', note: s.problem ?? 'Ready for Claude. Ask Claude to make this cover, or add a finished instrumental yourself.' };
+  if (!s.api && (!s.cover || s.cover.status === 'failed')) return s.making ? { status: 'generating', note: 'Claude is making this cover with ACE Music.' } : { status: 'awaiting_cover', note: s.problem ?? 'Ready for Claude to make the cover.' };
   if (!s.cover) return s.auto ? { status: 'generating', enqueue: 'cover' } : { status: 'awaiting_arrangement', note: 'Read the arrangement, change what you like, then generate.' };
   if (s.cover.status === 'queued') return { status: 'generating', enqueue: 'cover' };
   if (s.cover.status === 'splitting') return { status: 'generating', enqueue: 'split' };

@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { notifyManager, QueryClient, useMutation, useQuery } from '@tanstack/react-query';
 
 export class ApiError extends Error { constructor(message: string, public status: number, public code?: string) { super(message); } }
@@ -64,15 +64,15 @@ const missing = () => client.getQueryCache().getAll().filter((q) => q.isActive()
 export const useFailure = (since: number) => useSyncExternalStore((f) => client.getQueryCache().subscribe(notifyManager.batchCalls(f)), () => { const m = missing(); return m.some((q) => q.state.fetchStatus !== 'idle') ? null : (m.find((q) => q.state.errorUpdatedAt >= since)?.state.error ?? null); });
 export const askAgain = () => void client.refetchQueries({ type: 'active', predicate: (q) => q.state.data === undefined });
 export const refresh = (...prefix: string[]) => client.invalidateQueries({ predicate: (q) => prefix.some((p) => String(q.queryKey[0]).startsWith(p)) });
-/** A button's action: reports errors as a toast and refreshes what changed. */
+/** A button's action: reports errors as a toast and refreshes what changed. The next try takes the old complaint away. */
 export function useAct<A = void>(fn: (a: A) => Promise<any>, o: { done?: string | ((r: any) => string | void); refresh?: string[]; quiet?: boolean } = {}) {
-  return useMutation({ mutationFn: fn, onSuccess: (r) => { const m = typeof o.done === 'function' ? o.done(r) : o.done; if (m) toast(m); void refresh(...(o.refresh ?? ['/api/projects', '/api/dashboard'])); }, onError: (e) => { if (!o.quiet) toast((e as Error).message, 'bad'); } });
+  const said = useRef(0); return useMutation({ mutationFn: fn, onMutate: () => { if (said.current) dismiss(said.current); said.current = 0; }, onSuccess: (r) => { const m = typeof o.done === 'function' ? o.done(r) : o.done; if (m) toast(m); void refresh(...(o.refresh ?? ['/api/projects', '/api/dashboard'])); }, onError: (e) => { if (!o.quiet) said.current = toast((e as Error).message, 'bad'); } });
 }
 
 // ---- toasts ----
 export interface Toast { id: number; text: string; kind: 'ok' | 'bad' }
 let list: Toast[] = [], n = 0; const subs = new Set<() => void>(), tell = () => subs.forEach((f) => f());
-export function toast(text: string, kind: Toast['kind'] = 'ok') { const t = { id: ++n, text, kind }; list = [...list.slice(-2), t]; tell(); setTimeout(() => dismiss(t.id), kind === 'bad' ? 8000 : 2800); }
+export function toast(text: string, kind: Toast['kind'] = 'ok') { const t = { id: ++n, text, kind }; list = [...list.slice(-2), t]; tell(); setTimeout(() => dismiss(t.id), kind === 'bad' ? 8000 : 2800); return t.id; }
 export const dismiss = (id: number) => { list = list.filter((t) => t.id !== id); tell(); };
 export const useToasts = () => useSyncExternalStore((f) => { subs.add(f); return () => { subs.delete(f); }; }, () => list);
 
@@ -83,10 +83,12 @@ export function useDraft(key: string, unsaved: unknown) { useEffect(() => { if (
 export function useLive(on: boolean) {
   useEffect(() => {
     if (!on) return; const due = new Set<string>(); let timer: ReturnType<typeof setTimeout> | null = null;
-    const flush = () => { timer = null; const t = new Set(due); due.clear(); if (t.has('hello')) return void client.invalidateQueries({ predicate: (q) => q.queryKey[0] !== '/api/me' && !String(q.queryKey[0]).startsWith('/api/discover') }); if (t.has('notifications')) void refresh('/api/notifications'); if (t.has('publications') || t.has('project')) void refresh('/api/publications'); const ids = [...t].filter((x) => x.startsWith('p:')).map((x) => x.slice(2)); if (t.has('project')) void client.invalidateQueries({ predicate: (q) => { const k = String(q.queryKey[0]), m = k.match(/^\/api\/projects\/([0-9a-f-]{36})/); return m ? ids.includes(m[1]) || t.has('all') : /^\/api\/(projects|dashboard|batches|assets|cloud-files)/.test(k); } }); };
+    const flush = () => { timer = null; const t = new Set(due); due.clear(); if (t.has('hello')) return void client.invalidateQueries({ predicate: (q) => q.queryKey[0] !== '/api/me' && !String(q.queryKey[0]).startsWith('/api/discover') }); if (t.has('notifications')) void refresh('/api/notifications'); if (t.has('claude')) void refresh('/api/claude'); if (t.has('publications') || t.has('project')) void refresh('/api/publications'); const ids = [...t].filter((x) => x.startsWith('p:')).map((x) => x.slice(2)); if (t.has('project')) void client.invalidateQueries({ predicate: (q) => { const k = String(q.queryKey[0]), m = k.match(/^\/api\/projects\/([0-9a-f-]{36})/); return m ? ids.includes(m[1]) || t.has('all') : /^\/api\/(projects|dashboard|batches|assets|cloud-files|claude)/.test(k); } }); };
     const stop = platform.live((m) => { due.add(m.t); if (m.t === 'project') due.add(m.id ? `p:${m.id}` : 'all'); timer ??= setTimeout(flush, 350); }); return () => { stop(); if (timer) clearTimeout(timer); };
   }, [on]);
 }
+/** When something goes on: "at 2:05 PM", "tomorrow at 2:05 PM" */
+export function when(d: string) { const x = new Date(d), day = (y: Date) => +new Date(y.getFullYear(), y.getMonth(), y.getDate()), n = Math.round((day(x) - day(new Date())) / 86400_000), t = x.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }); return +x < Date.now() ? 'in a moment' : !n ? `at ${t}` : n === 1 ? `tomorrow at ${t}` : `on ${x.toLocaleDateString()} at ${t}`; }
 /** "1 song", "3 songs" */
 export const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 export const clock = (s?: number | null) => (s == null || !Number.isFinite(s) ? '–:––' : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`);

@@ -5,6 +5,7 @@ import { Ellipsis, Star } from 'lucide-react';
 import { RIGHTS_BASIS, type Status } from '../../shared/types.ts';
 import { ago, client, clock, patch, platform, post, useAct, useApi, fileUrl } from '../api.ts';
 import { Art, Bar, Button, Check, Field, Segmented, Select, StatusTag, Text, Toggle, Wipe } from '../ui.tsx';
+import { useClaude } from './claude.tsx';
 
 export interface Rights { basis: string; confirmed: boolean; note: string; credit: string }
 export const noRights: Rights = { basis: '', confirmed: false, note: '', credit: '' };
@@ -41,8 +42,8 @@ export interface Plan { style: string; melody: Melody; video: boolean; auto: boo
 export const usePlan = () => useState<Plan>(() => { const p = client.getQueryData<any>(['/api/me'])?.prefs ?? {}; return { style: p.arrangement ?? '', melody: p.melodyRole ?? 'space', video: true, auto: false }; });
 export const planSettings = (p: Plan) => ({ wantsVideo: p.video, melodyRole: p.melody, ...(p.style ? { preference: p.style } : {}) });
 export function PlanForm({ value: v, onChange, alone }: { value: Plan; onChange: (p: Plan) => void; /** What "Run on its own" means here. */ alone: string }) {
-  return <section className="panel step"><h2>Cover</h2><StyleField styles={useApi('/api/status').data?.styles} value={v.style} onChange={(style) => onChange({ ...v, style })} /><div className="field"><span className="label">Melody</span><Segmented label="Melody" value={v.melody} onChange={(melody) => onChange({ ...v, melody })} options={MELODY} /></div><Toggle label="Make a karaoke video" hint="The words come with the cover, and you check them" checked={v.video} onChange={(video) => onChange({ ...v, video })} />
-    <div className="field"><span className="label">Pace</span><Segmented label="Pace" value={v.auto ? 'auto' : 'review'} onChange={(x) => onChange({ ...v, auto: x === 'auto' })} options={[['review', 'Stop for my approval'], ['auto', 'Run on its own']]} /><p className="hint">{v.auto ? alone : 'You read the arrangement before the cover is made, and listen before it goes further.'}</p></div></section>;
+  const cl = useClaude(); return <section className="panel step"><h2>Cover</h2><StyleField styles={useApi('/api/status').data?.styles} value={v.style} onChange={(style) => onChange({ ...v, style })} /><div className="field"><span className="label">Melody</span><Segmented label="Melody" value={v.melody} onChange={(melody) => onChange({ ...v, melody })} options={MELODY} /></div><Toggle label="Make a karaoke video" hint="The words come with the cover, and you check them" checked={v.video} onChange={(video) => onChange({ ...v, video })} />
+    <div className="field"><span className="label">Pace</span><Segmented label="Pace" value={v.auto ? 'auto' : 'review'} onChange={(x) => onChange({ ...v, auto: x === 'auto' })} options={[['review', 'Stop for my approval'], ['auto', 'Run on its own']]} /><p className="hint">{v.auto ? alone : cl?.on ? 'Claude makes the cover without asking. You listen before it goes further.' : 'You read the arrangement before the cover is made, and listen before it goes further.'}</p></div></section>;
 }
 export function Defaults() {
   const me = useApi('/api/me').data, st = useApi('/api/status').data, [style, setStyle] = useState<string | null>(null), save = useAct((prefs: object) => patch('/api/me', { prefs }), { refresh: ['/api/me'], done: 'Saved' }); if (!me || !st) return null; const P = me.prefs;

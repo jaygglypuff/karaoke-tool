@@ -14,6 +14,7 @@ import { takeFiles, type Upload } from '../services/intake.ts';
 import { editSong } from '../services/song.ts';
 import { wordsAt } from '../services/words.ts';
 import { advance, approveCover, designFor, fillWords, importCovers, newCover, releaseCover, restartCover, retry, startCover, startVideo, tryVideo } from '../jobs/pipeline.ts';
+import { askClaude, BY_ITSELF, chatIsGone, stopWork, workGoesWell } from '../jobs/auto.ts';
 import { discard, dropAssets, enqueue, enqueueSplit } from '../jobs/queue.ts';
 import { aceAccount } from '../services/ace.ts';
 import { lookUp } from '../services/discovery.ts';
@@ -25,7 +26,7 @@ import { STATUSES } from '../../shared/types.ts';
 
 const Id = z.uuid();
 export const mine = async (r: FastifyRequest, key = 'id'): Promise<Row> => { const id = Id.safeParse((r.params as any)[key]); const p = id.success && (await one('SELECT * FROM projects WHERE id=$1 AND user_id=$2', [id.data, r.user.id])); if (!p) throw new UserError('Project not found.', 404, 'not_found'); return p; };
-const LIST = `SELECT p.id,p.name,p.status,p.status_note,p.auto,p.paused,p.favorite,p.archived,p.tags,p.batch_id,p.priority,p.position,p.created_at,p.updated_at,p.settings,s.title,s.artist,s.version,s.artwork_url,c.mp3_asset_id,c.duration_sec,
+const LIST = `SELECT p.id,p.name,p.status,p.status_note,${BY_ITSELF} AS by_itself,p.auto,p.paused,p.favorite,p.archived,p.tags,p.batch_id,p.priority,p.position,p.created_at,p.updated_at,p.settings,s.title,s.artist,s.version,s.artwork_url,c.mp3_asset_id,c.duration_sec,
   (SELECT row_to_json(j) FROM (SELECT type,status,progress,message,error,attempts FROM jobs WHERE project_id=p.id AND status IN ('queued','running') AND type<>'research' ORDER BY created_at DESC LIMIT 1) j) AS job,
   (SELECT thumbnail_asset_id FROM renders r WHERE r.project_id=p.id AND r.status='done' AND r.kind='full' ORDER BY created_at DESC LIMIT 1) AS thumbnail_asset_id
   FROM projects p JOIN songs s ON s.id=p.song_id LEFT JOIN covers c ON c.id=p.cover_id`;
@@ -70,9 +71,9 @@ const forget = (p: Row) => tx(async (t) => {
 
 export function projectRoutes(app: FastifyInstance) {
   app.get('/api/projects', async (r) => {
-    const f = z.object({ q: z.string().max(200).default(''), status: z.string().optional(), batch: Id.optional(), tag: z.string().max(40).optional(), favorite: z.enum(['1']).optional(), archived: z.enum(['1']).optional(), sort: z.enum(['updated', 'created', 'name', 'queue']).default('updated'), limit: z.coerce.number().int().min(1).max(500).default(100), offset: z.coerce.number().int().min(0).default(0) }).parse(r.query);
+    const f = z.object({ q: z.string().max(200).default(''), status: z.string().optional(), batch: Id.optional(), tag: z.string().max(40).optional(), favorite: z.enum(['1']).optional(), archived: z.enum(['1']).optional(), yours: z.enum(['1']).optional(), sort: z.enum(['updated', 'created', 'name', 'queue']).default('updated'), limit: z.coerce.number().int().min(1).max(500).default(100), offset: z.coerce.number().int().min(0).default(0) }).parse(r.query);
     const st = f.status?.split(',').filter((s) => (STATUSES as readonly string[]).includes(s)) ?? null, like = `%${f.q.replace(/[\\%_]/g, '\\$&')}%`;
-    const where = `WHERE p.user_id=$1 AND (p.name ILIKE $2 OR $3 = ANY(p.tags)) AND ($4::text[] IS NULL OR p.status=ANY($4)) AND ($5::uuid IS NULL OR p.batch_id=$5) AND ($6::text IS NULL OR $6=ANY(p.tags)) AND ($7::bool IS NULL OR p.favorite) AND p.archived=$8`;
+    const where = `WHERE p.user_id=$1 AND (p.name ILIKE $2 OR $3 = ANY(p.tags)) AND ($4::text[] IS NULL OR p.status=ANY($4)) AND ($5::uuid IS NULL OR p.batch_id=$5) AND ($6::text IS NULL OR $6=ANY(p.tags)) AND ($7::bool IS NULL OR p.favorite) AND p.archived=$8${f.yours ? ` AND NOT ${BY_ITSELF}` : ''}`; // `yours` leaves out what Claude does without the user
     const a = [r.user.id, like, f.q, st, f.batch ?? null, f.tag ?? null, f.favorite ? true : null, !!f.archived], order = { updated: 'p.updated_at DESC', created: 'p.created_at DESC', name: 'lower(p.name)', queue: 'p.priority DESC, p.position' }[f.sort];
     return { items: await q(`${LIST} ${where} ORDER BY ${order} LIMIT ${f.limit} OFFSET ${f.offset}`, a), total: (await one(`SELECT count(*)::int n FROM projects p ${where}`, a))!.n };
   });
@@ -89,7 +90,7 @@ export function projectRoutes(app: FastifyInstance) {
       sync: (p.cover_id && (await one('SELECT * FROM syncs WHERE cover_id=$1', [p.cover_id]))) || null, design: d, renders: await q(`SELECT r.*, a.bytes, a.filename FROM renders r LEFT JOIN assets a ON a.id=r.video_asset_id WHERE r.project_id=$1 ORDER BY r.created_at DESC LIMIT 20`, [p.id]),
       jobs: await q(`SELECT id,type,status,progress,message,error,attempts,max_attempts,created_at,payload->>'coverId' AS cover_id FROM jobs WHERE project_id=$1 AND status IN ('queued','running','failed') AND type<>'research' ORDER BY created_at DESC LIMIT 12`, [p.id]),
       cloud: await q('SELECT f.*, c.label FROM cloud_files f JOIN connections c ON c.id=f.connection_id WHERE f.project_id=$1 ORDER BY f.path', [p.id]), publications: await q('SELECT * FROM publications WHERE project_id=$1 ORDER BY created_at DESC', [p.id]),
-      aceTasks: await q('SELECT id,purpose,capability,status,task_id,list_price_usd,created_at,finished_at,error FROM ace_tasks WHERE project_id=$1 ORDER BY created_at DESC LIMIT 20', [p.id]), aceReady: !!(await aceAccount(r.user.id)),
+      aceTasks: await q('SELECT id,purpose,capability,status,task_id,list_price_usd,created_at,finished_at,error FROM ace_tasks WHERE project_id=$1 ORDER BY created_at DESC LIMIT 20', [p.id]), aceReady: !!(await aceAccount(r.user.id)), by_itself: (await one(`SELECT ${BY_ITSELF} AS yes FROM projects p WHERE p.id=$1`, [p.id]))!.yes,
     };
   });
   app.patch('/api/projects/:id', async (r) => {
@@ -168,7 +169,7 @@ export function projectRoutes(app: FastifyInstance) {
 
   app.post('/api/projects/:id/generate', async (r) => {
     const p = await mine(r), b = z.object({ promptId: Id.optional() }).parse(r.body ?? {}), id = b.promptId ?? p.prompt_id;
-    if (!p.source_asset_id || !p.rights) throw new UserError('Add a recording and confirm your rights first.'); if (!(await aceAccount(r.user.id))) throw new UserError('This studio does not order covers itself. Ask Claude to make it, or add a finished instrumental.', 409, 'not_configured');
+    if (!p.source_asset_id || !p.rights) throw new UserError('Add a recording and confirm your rights first.'); if (!(await aceAccount(r.user.id))) throw new UserError('This studio does not order covers itself. Ask Claude to make it, or add a finished cover.', 409, 'not_configured');
     if (!(await one('SELECT 1 FROM prompts WHERE id=$1 AND project_id=$2', [id, p.id]))) throw new UserError('Write an arrangement first.');
     const cv = await tx(async (c) => { await c.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`project:${p.id}`]); if (await one(`SELECT 1 FROM jobs WHERE project_id=$1 AND type='cover' AND status IN ('queued','running')`, [p.id], c)) throw new UserError('A version is already being generated.', 409, 'busy'); return newCover(p, id, c); });
     await advance(p.id, { clear: true }); return { coverId: cv.id };
@@ -189,9 +190,14 @@ export function projectRoutes(app: FastifyInstance) {
   app.post('/api/projects/:id/covers/start', async (r) => {
     const p = await mine(r), { again } = z.object({ again: z.boolean().default(false) }).parse(r.body ?? {});
     if (!p.source_asset_id || !p.rights) throw new UserError('Add a recording and confirm your rights first.'); if (!p.prompt_id) throw new UserError('This song is still being analyzed. Try again in a minute.');
-    if (p.paused || p.cancelled) throw new UserError(`This song is ${p.cancelled ? 'cancelled' : 'paused'}. The user can resume it on its page.`); return startCover(p, again);
+    if (p.paused || p.cancelled) throw new UserError(`This song is ${p.cancelled ? 'cancelled' : 'paused'}. The user can resume it on its page.`); return startCover(p.id, { again });
   });
-  app.post('/api/projects/:id/covers/release', async (r) => { const p = await mine(r), { problem } = z.object({ problem: z.string().trim().min(1).max(300).optional() }).parse(r.body ?? {}); await releaseCover(p.id, problem && `Claude could not make this cover: ${problem}`); await audit(r.user.id, 'cover.released', p.id, { problem }); return { ok: true }; });
+  /** With `stop` no other song could be made either, such as without credits. Then it is not this song that failed. */
+  app.post('/api/projects/:id/covers/release', async (r) => {
+    const p = await mine(r), { problem, stop } = z.object({ problem: z.string().trim().min(1).max(300).optional(), stop: z.boolean().default(false) }).parse(r.body ?? {}), stopped = !!problem && stop && (await stopWork(p, problem)), gone = !problem && !!p.making_until && +p.making_until > Date.now() && (await chatIsGone(r.user.id));
+    if (!stopped) { await releaseCover(p.id, problem ? `Claude could not make this cover: ${problem}` : gone ? 'Claude stopped before this cover was done.' : undefined); await workGoesWell(r.user.id); } await audit(r.user.id, 'cover.released', p.id, { problem, stopped }); return { ok: true, stopped };
+  });
+  app.post('/api/projects/:id/claude', async (r) => { const p = await mine(r); await askClaude(p, z.object({ do: z.enum(['cover', 'research', 'nothing']) }).parse(r.body).do); return { ok: true }; });
   const needApi = async (r: FastifyRequest) => { if (!(await aceAccount(r.user.id))) throw new UserError('This needs a paid ACE Music API key, which this studio does not use.', 409, 'not_configured'); };
   const cover = async (r: FastifyRequest, p: Row) => { const c = await one('SELECT * FROM covers WHERE id=$1 AND project_id=$2', [Id.parse((r.params as any).cover), p.id]); if (!c) throw new UserError('Version not found.', 404); return c; };
   app.post('/api/projects/:id/covers/:cover/approve', async (r) => { const p = await mine(r), c = await cover(r, p); if (c.status !== 'ready') throw new UserError('That version is not finished.'); await approveCover(c.id, r.user.email); await update('projects', p.id, { cover_id: c.id }); await audit(r.user.id, 'cover.approved', c.id); await advance(p.id, { clear: true }); return { ok: true }; });

@@ -58,6 +58,7 @@ export async function advance(projectId: string, opts: { clear?: boolean } = {})
 }
 const SAY: Partial<Record<Status, string>> = { awaiting_confirmation: 'Choose the right recording', awaiting_source: 'Recording needed', awaiting_arrangement: 'Arrangement ready to review', awaiting_cover: 'Ready for Claude', awaiting_review: 'Instrumental ready: please listen', awaiting_lyrics: 'Lyrics needed', ready_to_render: 'Lyrics synchronized: ready to render', completed: 'Finished', failed: 'Something went wrong' };
 async function onChange(p: Row, st: Status, note: string | undefined, problem: string | null, c: Tx) {
+  if (st === 'awaiting_cover' && !problem && (await one('SELECT 1 FROM claude_work WHERE user_id=$1 AND agreed_at IS NOT NULL AND problem IS NULL', [p.user_id], c))) return; // Claude goes on by itself
   const ready = st === 'awaiting_cover' && !problem ? (await one(`SELECT count(*)::int n FROM projects WHERE user_id=$1 AND status='awaiting_cover' AND NOT archived`, [p.user_id], c))!.n : 0;
   if (ready > 1) { // one line for all of them, not one for each
     await c.query(`DELETE FROM notifications WHERE user_id=$1 AND kind='awaiting_cover' AND read_at IS NULL`, [p.user_id]); await notify(p.user_id, st, `${ready} songs are ready for Claude`, 'Ask Claude to make the covers that are waiting.', null, c);
@@ -75,15 +76,15 @@ export async function newCover(p: Row, promptId: string, c: Tx): Promise<Row> {
 }
 /** How long a chat may take between starting a cover and delivering it. */
 const HOLD = '30 minutes';
-/** A Claude chat takes a song before it spends credits on it. With `again` it goes on although the song was taken or made before. */
-export async function startCover(p: Row, again = false): Promise<{ started: boolean; why?: 'taken' | 'made'; minutes?: number }> {
+/** A Claude chat takes a song before it spends credits on it. With `again` it goes on although the song was taken or made before; with `more` only although it was made. */
+export async function startCover(projectId: string, { again = false, more = false } = {}): Promise<{ started: boolean; why?: 'taken' | 'made'; minutes?: number }> {
   const r = await tx(async (c) => {
-    await lock(p.id, c); const now = (await one(`SELECT making_until>now() AS taken, round(extract(epoch FROM now()-making_since)/60)::int AS minutes FROM projects WHERE id=$1`, [p.id], c))!;
+    await lock(projectId, c); const now = (await one(`SELECT making_until>now() AS taken, round(extract(epoch FROM now()-making_since)/60)::int AS minutes FROM projects WHERE id=$1`, [projectId], c))!;
     if (!again && now.taken) return { started: false, why: 'taken' as const, minutes: now.minutes };
-    if (!again && (await one(`SELECT 1 FROM covers WHERE project_id=$1 AND status<>'failed' LIMIT 1`, [p.id], c))) return { started: false, why: 'made' as const };
-    await c.query(`UPDATE projects SET making_since=CASE WHEN making_until>now() THEN making_since ELSE now() END, making_until=now()+interval '${HOLD}', maker_note=NULL WHERE id=$1`, [p.id]); return { started: true };
+    if (!again && !more && (await one(`SELECT 1 FROM covers WHERE project_id=$1 AND status<>'failed' LIMIT 1`, [projectId], c))) return { started: false, why: 'made' as const };
+    await c.query(`UPDATE projects SET making_since=CASE WHEN making_until>now() THEN making_since ELSE now() END, making_until=now()+interval '${HOLD}', maker_note=NULL WHERE id=$1`, [projectId]); return { started: true };
   });
-  if (r.started) await advance(p.id); return r;
+  if (r.started) await advance(projectId); return r;
 }
 /** The chat gave up, or the user says it has stopped. The song is free for the next one. */
 export async function releaseCover(projectId: string, problem?: string) {

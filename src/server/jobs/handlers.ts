@@ -1,6 +1,6 @@
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { insert, one, q, update, type Row } from '../db.ts';
+import { insert, one, q, tx, update, type Row } from '../db.ts';
 import { FatalError, notify, safeName, usage } from '../util.ts';
 import { discard, dropAssets, enqueueSplit, inTx } from './queue.ts';
 import { extOf, fetchTo, hashFile, removeObject, saveAsset, toLocal, withTemp } from '../services/storage.ts';
@@ -12,6 +12,7 @@ import { layout, type FileOf } from '../../shared/package.ts';
 import { worst } from '../../shared/quality.ts';
 import { clearWinner, lookUp, resolveUrl, search, STREAMING, type Candidate, type Query } from '../services/discovery.ts';
 import { arrange } from '../services/arrange.ts';
+import { arrangeByRule, STYLES } from '../../shared/arrange.ts';
 import { aceAccount, download, ensureUpload, runAce, type Capability } from '../services/ace.ts';
 import { midiNotes, synchronize, type Note } from '../../shared/sync.ts';
 import { cleanRender, loadShow, renderVideo, thumbnail } from '../services/render.ts';
@@ -21,7 +22,7 @@ import { openDrive } from '../services/cloud.ts';
 import { uploadFacebook, uploadYouTube } from '../services/publish.ts';
 import { keepCues, parseLyrics } from '../../shared/lyrics.ts';
 import { fullDesign } from '../../shared/design.ts';
-import { fillWords, type ProjectSettings, type Stems } from './pipeline.ts';
+import { fillWords, lock, type ProjectSettings, type Stems } from './pipeline.ts';
 
 import type { Report } from '../../shared/types.ts';
 
@@ -53,6 +54,17 @@ async function ace(c: Ctx, p: Row, purpose: string, refId: string, asset: Row, c
   if (!known) await c.say(null, 'Sending your recording to ACE Music');
   const audio_url = known ? '' : await ensureUpload(acc, p.user_id, asset);
   return runAce({ acc, userId: p.user_id, projectId: p.id, purpose, refId, capability, params: { audio_url, ...params }, onLive: async () => { await q(`UPDATE jobs SET payload=payload||'{"inflight":true}' WHERE id=$1`, [c.job.id]); } });
+}
+
+/** Arrangements that the studio wrote when covers were still instrumental are written anew for a sung one, in the same direction. What a person or Claude wrote stays. */
+export async function renewArrangements(): Promise<number> {
+  const old = await q(`SELECT p.id FROM projects p JOIN prompts x ON x.id=p.prompt_id WHERE x.author='studio' AND x.caption LIKE 'Instrumental.%'`); let n = 0;
+  for (const { id } of old) await tx(async (c) => {
+    await lock(id, c); const x = await one(`SELECT x.*, p.settings, p.song_id, a.report, u.prefs FROM projects p JOIN prompts x ON x.id=p.prompt_id JOIN analyses a ON a.asset_id=p.source_asset_id JOIN users u ON u.id=p.user_id WHERE p.id=$1 AND x.author='studio' AND x.caption LIKE 'Instrumental.%'`, [id], c); if (!x) return; // another worker did it
+    const s = settings(x), r = arrangeByRule({ song: await songOf(x), report: x.report, preference: STYLES.some((y) => y.name === x.name) ? x.name : s.preference ?? x.name, melodyRole: s.melodyRole ?? x.prefs.melodyRole }), v = { name: r.name, caption: r.caption, exclusions: r.exclusions }; n++;
+    if (await one('SELECT 1 FROM covers WHERE prompt_id=$1 LIMIT 1', [x.id], c)) await update('projects', id, { prompt_id: (await insert('prompts', { ...v, reasoning: x.reasoning, author: 'studio', reference_mode: x.reference_mode, user_id: x.user_id, project_id: id }, c)).id }, c); else await update('prompts', x.id, v, c); // what a version was made with stays on record
+  });
+  return n;
 }
 
 export const handlers: Record<string, Handler> = {
