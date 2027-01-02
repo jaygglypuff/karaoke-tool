@@ -16,7 +16,7 @@ import { arrangeByRule, STYLES } from '../../shared/arrange.ts';
 import { aceAccount, download, ensureUpload, runAce, type Capability } from '../services/ace.ts';
 import { midiNotes, synchronize, type Note } from '../../shared/sync.ts';
 import { cleanRender, loadShow, renderVideo, thumbnail } from '../services/render.ts';
-import { layStems, remake, separate, takeApart, timeAlong, timeOnSinger, writeDown, type Options } from '../services/voice.ts';
+import { follows, layStems, remake, separate, takeApart, timeAlong, timeOnSinger, writeDown, type Options } from '../services/voice.ts';
 import { forgetParts, partsOf, turnAway } from '../services/reproduce.ts';
 import { allWordsIn, wordsAt, wordsIn } from '../services/words.ts';
 import { openDrive } from '../services/cloud.ts';
@@ -173,10 +173,13 @@ export const handlers: Record<string, Handler> = {
     });
   },
 
-  /** Splits the user's own recording into its music and its singer, who goes on top of what ACE Music makes of it. Files that came meanwhile have waited for this. */
+  /** Splits the user's own recording into its music and its singer, who goes on top of what ACE Music makes of it. Files that came meanwhile have waited for this. Or it is done `for` a version in which nobody sings: the words that somebody gave are timed on that singer, if the version follows the recording. */
   async separate(c) {
-    const p = await load(c), src = await assetOf(p.source_asset_id); if (!src || (await partsOf(src.id))) return; // done before its worker stopped
-    await c.say(0, TAKING_OUT); await withTemp(async (dir) => { if (!(await splitRecording(p, src, dir, { signal: c.signal, onProgress: bySteps(c, TAKING_OUT) }))) throw new FatalError('No singer is heard in this recording, so there is nobody to put on top of new music. Add the recording with its singer, or make this song with a new arrangement.'); });
+    const p = await load(c), src = await assetOf(p.source_asset_id), id = c.job.payload.for, cv = id && (await one('SELECT * FROM covers WHERE id=$1', [id])), made = cv && (await assetOf(cv.lossless_asset_id ?? cv.mp3_asset_id)); if (!src || (id && !made) || (await partsOf(src.id))) return; // done before its worker stopped, or the version is gone
+    await withTemp(async (dir) => {
+      if (made) { await c.say(0, COMPARING); if (!(await follows(await toLocal(src, dir), await toLocal(made, dir), { signal: c.signal }))) return; } // it takes seconds to find out, and the rest takes minutes
+      await c.say(0, TAKING_OUT); if (!(await splitRecording(p, src, dir, { signal: c.signal, onProgress: bySteps(c, TAKING_OUT) })) && !made) throw new FatalError('No singer is heard in this recording, so there is nobody to put on top of new music. Add the recording with its singer, or make this song with a new arrangement.');
+    });
   },
   /** Words that nobody has given: as they stand in the file of the recording, or as they are heard from its singer or from the one of a version. */
   async words(c) {
@@ -185,14 +188,14 @@ export const handlers: Record<string, Handler> = {
     }); if (!of || (await one('SELECT 1 FROM lyrics WHERE project_id=$1', [p.id]))) return;
     await withTemp(async (dir) => {
       const text = 'Writing down the words', there = mine ? await allWordsIn(await toLocal(of, dir)) : ''; if (there) return save(there, 'file'); let voice: string | null = null, done = 0; const own = mine ? await partsOf(of.id) : null, by = (what: string, from: number, to: number): Options => { const say = bySteps(c, what); return { signal: c.signal, onProgress: (x) => say(from + (to - from) * x) }; };
-      if (!mine || own) voice = await toLocal(own?.voice ?? of, dir); else { await c.say(0, TAKING_OUT); voice = await splitRecording(p, of, dir, by(TAKING_OUT, 0, (done = 0.85))); } if (!voice) throw new FatalError('No singer is heard in your recording, so there are no words to write down.');
+      if (!mine || own) voice = await toLocal(own?.voice ?? of, dir); else { await c.say(0, TAKING_OUT); voice = await splitRecording(p, of, dir, by(TAKING_OUT, 0, (done = 0.85))); if (await one('SELECT 1 FROM lyrics WHERE project_id=$1', [p.id])) return; } if (!voice) throw new FatalError('No singer is heard in your recording, so there are no words to write down.');
       await c.say(done, text); const body = await writeDown(voice, by(text, done, 1)); if (!body) throw new FatalError('Somebody sings, but the words could not be made out.'); await save(body, 'heard');
     });
   },
   /** Compares the music that ACE Music made from a song with the song, and moves the song's own singer onto it. The file itself stays as it came. */
   async fit(c) {
     const p = await load(c), cv = await one('SELECT * FROM covers WHERE id=$1', [c.job.payload.coverId]); if (cv?.status === 'ready') return void (await analyzeAsset((await assetOf(cv.mp3_asset_id))!)); if (cv?.status !== 'fitting') return; // done before its worker stopped, or called off
-    await dropLeftovers(p, cv); const text = 'Comparing the new music with your recording', made = await assetOf(cv.import.assetId), src = await assetOf(cv.source_asset_id), own = await partsOf(cv.source_asset_id); if (!made || !src || !own) throw new FatalError('The file for this version is gone. Add it again.'); await c.say(0, text);
+    await dropLeftovers(p, cv); const text = COMPARING, made = await assetOf(cv.import.assetId), src = await assetOf(cv.source_asset_id), own = await partsOf(cv.source_asset_id); if (!made || !src || !own) throw new FatalError('The file for this version is gone. Add it again.'); await c.say(0, text);
     await withTemp(async (dir) => {
       const file = await toLocal(made, dir), r = await remake({ made: file, song: await toLocal(src, dir), music: await toLocal(own.music, dir), voice: await toLocal(own.voice, dir) }, dir, { signal: c.signal, onProgress: bySteps(c, text) }); if ('refused' in r) return turnAway(cv, r.refused); await c.say(1, 'Checking the instrumental');
       const song = (await songOf(p)) as any, name = remadeName(song, cv.version_no), mix = mixName(song, cv.version_no), whole = !r.mp3 || /flac|wav/.test(made.mime), files: Row[] = [], keep = async (kind: string, file: string, filename: string, mime = 'audio/flac') => { const a = await saveAsset({ userId: p.user_id, projectId: p.id, kind, file, filename, mime, duration: r.duration, meta: { coverId: cv.id, version: cv.version_no } }); files.push(a); return a.id as string; };
@@ -293,10 +296,10 @@ async function render(c: Ctx, preview: boolean) {
   await usage(p.user_id, 'render_seconds', secs, 0, p.id); await cleanRender(rn.id);
 }
 
-const TAKING_OUT = 'Taking the singer out of your recording';
+const TAKING_OUT = 'Taking the singer out of your recording', COMPARING = 'Comparing the new music with your recording';
 /** Splits a recording into its music and its singer, and keeps both beside it. Versions that wait for that go on. Returns the file with the singer, or null if nobody sings. */
 async function splitRecording(p: Row, src: Row, dir: string, o: Options): Promise<string | null> {
-  const r = await separate(await toLocal(src, dir), dir, o), song = (await songOf(p)) as any; if (!r) return null;
+  const r = await separate(await toLocal(src, dir), dir, o), song = (await songOf(p)) as any; if (!r) { await q(`UPDATE assets SET meta=meta||'{"sung":false}' WHERE id=$1`, [src.id]); return null; } // nobody has to look for them again
   const save = async (kind: string, file: string, name: string) => { const a = await saveAsset({ userId: p.user_id, projectId: p.id, kind, file, filename: `${name}.flac`, mime: 'audio/flac', duration: r.duration }); await sketch(a, file); return a.id as string; }, music = await save('original_music', r.music, originalMusicName(song)), voice = await save('original_voice', r.voice, originalVoiceName(song));
   const kept = await inTx(async (t) => {
     await lock(p.id, t); if (await isSplit(src.id, t)) return null; const now = await one(`INSERT INTO parts (source_asset_id,project_id,music_asset_id,voice_asset_id) SELECT source_asset_id,id,$2,$3 FROM projects WHERE id=$1 AND source_asset_id=$4 ON CONFLICT (source_asset_id) DO UPDATE SET music_asset_id=$2, voice_asset_id=$3 RETURNING (SELECT cover_id FROM projects WHERE id=$1)`, [p.id, music, voice, src.id], t); if (!now) return null;

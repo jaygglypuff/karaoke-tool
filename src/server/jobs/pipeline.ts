@@ -21,6 +21,10 @@ export const isSplit = async (sourceId: string | null, c?: Tx) => !!(await one('
 /** Whom the studio listens to when it writes the words down: the singer that the version in use brought along, or the one of the recording. */
 const singerOf = (p: Row, cover?: Row): string | null => (cover?.origin !== 'reproduced' && cover?.voice_asset_id) || p.source_asset_id;
 
+/** Whether the words of a version in which nobody sings have to wait for the singer of the recording. They do not if nobody sings there either, if the version goes its own way, or if it could not be done: then an estimate has to do. */
+const takeOut = async (p: Row, cover: Row | undefined, c: Tx) => cover?.status === 'ready' && !cover.voice_asset_id && !cover.sung_asset_id && cover.source_asset_id === p.source_asset_id && !(await isSplit(p.source_asset_id, c))
+  && !(await one(`SELECT 1 FROM assets WHERE id::text=$2 AND meta->>'sung'='false' UNION ALL SELECT 1 FROM jobs WHERE project_id=$1 AND (type='separate' AND (status='failed' OR status='done' AND payload->>'for'=$3) OR type='words' AND status='failed' AND payload->>'of'=$2) LIMIT 1`, [p.id, p.source_asset_id, cover.id], c));
+
 async function snapshot(p: Row, c: Tx): Promise<Snapshot & { researched: boolean; coverRow?: Row }> {
   const s = (await one('SELECT * FROM songs WHERE id=$1', [p.song_id], c))!;
   const set = p.settings as ProjectSettings, reproduce = isReproduced(p);
@@ -38,7 +42,7 @@ async function snapshot(p: Row, c: Tx): Promise<Snapshot & { researched: boolean
     cover: cover ? { status: cover.status, approved: !!cover.approved_at, qc: cover.qc?.verdict ?? null, error: cover.error } : null, making: !!p.making_until && +p.making_until > Date.now(), problem: cover?.status === 'failed' && cover.origin === 'reproduced' ? cover.error : (reproduce ? null : p.maker_note) ?? (cover?.status === 'failed' ? `The last cover could not be used: ${cover.error}` : null), wantsVideo: set.wantsVideo !== false,
     lyrics: !!ly, lyricsReviewed: !!ly?.reviewed, words: { why: heard?.status === 'failed' ? heard.error : null }, heard: ly?.source === 'heard', synced: !!sync, syncCurrent: sync?.lyrics_version === ly?.version, render: !rn ? 'none' : rn.status === 'done' ? 'done' : rn.status === 'failed' ? 'failed' : rn.status === 'superseded' ? 'none' : 'active',
     liveJob: live?.type ?? null, failedJob: failed ? { type: failed.type, error: failed.error } : null, coverRow: cover, researched: !!s.external.researched,
-    reproduce, parts: await isSplit(p.source_asset_id, c), comparing: !!(await one(`SELECT 1 FROM covers WHERE project_id=$1 AND status='fitting' AND id IS DISTINCT FROM $2 LIMIT 1`, [p.id, p.cover_id], c)),
+    reproduce, parts: await isSplit(p.source_asset_id, c), takeOut: await takeOut(p, cover, c), comparing: !!(await one(`SELECT 1 FROM covers WHERE project_id=$1 AND status='fitting' AND id IS DISTINCT FROM $2 LIMIT 1`, [p.id, p.cover_id], c)),
   };
 }
 
@@ -58,7 +62,7 @@ export async function advance(projectId: string, opts: { clear?: boolean } = {})
       if (step.enqueue) {
         let payload: object = {};
         if (step.enqueue === 'cover') { const cv = p.cover_id && s.cover?.status === 'queued' ? s.coverRow! : await newCover(p, p.prompt_id, c); p.cover_id = cv.id; payload = { coverId: cv.id }; }
-        if (step.enqueue === 'render') payload = { renderId: (await newRender(p, 'full', c)).id }; if (step.enqueue === 'words') payload = { of: singerOf(p, s.coverRow) };
+        if (step.enqueue === 'render') payload = { renderId: (await newRender(p, 'full', c)).id }; if (step.enqueue === 'words') payload = { of: singerOf(p, s.coverRow) }; if (step.enqueue === 'separate' && s.takeOut) payload = { for: p.cover_id };
         if (step.enqueue === 'split') await enqueueSplit(p, p.cover_id, false, c); else if (step.enqueue === 'fit') await enqueueFit(p, p.cover_id, false, c); else await enqueue({ type: step.enqueue, userId: p.user_id, projectId, payload }, c);
       }
       const changed = p.status !== step.status;
@@ -148,8 +152,16 @@ export async function writeWords(p: Row) {
     await enqueue({ type: 'words', userId: p.user_id, projectId: p.id, payload: { of: singerOf(p, await one('SELECT origin, voice_asset_id FROM covers WHERE id=$1', [p.cover_id], c)) } }, c);
   }); await advance(p.id);
 }
-/** Somebody has given the words, so the studio need not write them down any more. */
-export const wordsGiven = (projectId: string) => q(`UPDATE jobs SET status='dismissed', finished_at=now() WHERE project_id=$1 AND type='words' AND status IN ('queued','running')`, [projectId]);
+/** Somebody has given the words, so the studio need not write them down any more. If it is still taking the singer out of the recording, it goes on with that: the words are timed on them. */
+export const wordsGiven = (projectId: string) => q(`UPDATE jobs j SET status='dismissed', finished_at=now() FROM projects p WHERE p.id=$1 AND j.project_id=p.id AND j.type='words'
+  AND (j.status='queued' OR j.status='running' AND (j.payload->>'of' IS DISTINCT FROM p.source_asset_id::text OR EXISTS (SELECT 1 FROM parts x WHERE x.source_asset_id=p.source_asset_id AND x.music_asset_id IS NOT NULL AND x.voice_asset_id IS NOT NULL)))`, [projectId]);
+/** Times the words once more. What failed before is tried again, so that they are timed on a singer if there is one. */
+export async function timeAgain(p: Row) {
+  await tx(async (c) => {
+    await lock(p.id, c); await c.query(`UPDATE jobs SET status='dismissed' WHERE project_id=$1 AND status='failed' AND type=ANY($2)`, [p.id, NEEDED]); const s = await snapshot(p, c);
+    if (s.takeOut && s.wantsVideo) await c.query('UPDATE syncs SET lyrics_version=0 WHERE cover_id=$1', [p.cover_id]); else await enqueue({ type: 'sync', userId: p.user_id, projectId: p.id }, c);
+  }); await advance(p.id);
+}
 /** A version that failed goes on from where it stopped: what was fetched is not fetched again. */
 export const restartCover = (cv: Row) => update('covers', cv.id, { status: cv.origin === 'reproduced' ? 'fitting' : cv.sung_asset_id || (cv.import?.stems && !cv.import.assetId && !cv.import.url) ? 'splitting' : 'queued', error: null });
 export async function approveCover(coverId: string, by: string, c?: Tx) {

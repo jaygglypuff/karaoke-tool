@@ -14,7 +14,7 @@ import { takeFiles, type Upload } from '../services/intake.ts';
 import { changeWay, partsOf, splitAgain, takeRemade } from '../services/reproduce.ts';
 import { editSong } from '../services/song.ts';
 import { wordsAt } from '../services/words.ts';
-import { advance, approveCover, designFor, fillWords, importCovers, isReproduced, newCover, notArranged, releaseCover, restartCover, retry, startCover, startVideo, tryVideo, wordsGiven, writeWords } from '../jobs/pipeline.ts';
+import { advance, approveCover, designFor, fillWords, importCovers, isReproduced, newCover, notArranged, releaseCover, restartCover, retry, startCover, startVideo, timeAgain, tryVideo, wordsGiven, writeWords } from '../jobs/pipeline.ts';
 import { askClaude, BY_ITSELF, chatIsGone, stopWork, workGoesWell } from '../jobs/auto.ts';
 import { discard, dropAssets, enqueue, enqueueFit, enqueueSplit } from '../jobs/queue.ts';
 import { aceAccount } from '../services/ace.ts';
@@ -236,7 +236,7 @@ export function projectRoutes(app: FastifyInstance) {
   /** The studio listens for the words once more, after it could not write them down. */
   app.post('/api/projects/:id/words', async (r) => { await writeWords(await mine(r)); return { ok: true }; });
   app.post('/api/projects/:id/lyrics/transcribe', async (r) => { await needApi(r); const p = await mine(r); if (!p.source_asset_id || !p.rights) throw new UserError('Add a recording and confirm your rights first.'); await enqueue({ type: 'describe', userId: r.user.id, projectId: p.id }); await emit(r.user.id, 'project', p.id); return { ok: true }; });
-  app.post('/api/projects/:id/sync', async (r) => { const p = await mine(r); if (!p.cover_id || !(await one('SELECT 1 FROM lyrics WHERE project_id=$1', [p.id]))) throw new UserError('Approve an instrumental and add lyrics first.'); await enqueue({ type: 'sync', userId: r.user.id, projectId: p.id }); await advance(p.id, { clear: true }); return { ok: true }; });
+  app.post('/api/projects/:id/sync', async (r) => { const p = await mine(r); if (!p.cover_id || !(await one('SELECT 1 FROM lyrics WHERE project_id=$1', [p.id]))) throw new UserError('Approve an instrumental and add lyrics first.'); await timeAgain(p); return { ok: true }; });
   app.put('/api/projects/:id/sync', async (r) => {
     const p = await mine(r), b = z.object({ coverId: Id, version: z.number().int(), lines: LinesSchema }).parse(r.body), cv = await one('SELECT duration_sec FROM covers WHERE id=$1 AND project_id=$2', [b.coverId, p.id]); if (!cv) throw new UserError('Version not found.', 404);
     const ok = await one(`UPDATE syncs SET lines=$3, version=version+1, updated_at=now(), method=CASE WHEN method LIKE 'Edited%' THEN method ELSE 'Edited by you. '||method END WHERE cover_id=$1 AND version=$2 RETURNING version`, [b.coverId, b.version, JSON.stringify(b.lines)]);

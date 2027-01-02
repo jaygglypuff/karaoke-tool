@@ -23,14 +23,14 @@ const onVersion = (type: 'split' | 'fit') => (p: Row, coverId: string, spare: bo
 export const enqueueSplit = onVersion('split');
 /** Music that was made again is laid under the original singer. */
 export const enqueueFit = onVersion('fit');
-/** What somebody waits for comes first. Then come words and spare versions, and last of all a singer who is taken out while nothing waits for that. */
+/** What somebody waits for comes first. Then come words, the singer on whom given words are timed, and spare versions, and last of all a singer who is taken out while nothing waits for that. */
 export async function claim(lane: string, worker: string): Promise<Row | null> {
   return (await one(
     `UPDATE jobs SET status='running', attempts=attempts+1, locked_by=$2, locked_until=now()+interval '${LEASE} seconds', started_at=coalesce(started_at,now())
      WHERE id=(SELECT j.id FROM jobs j LEFT JOIN projects p ON p.id=j.project_id
        WHERE j.lane=$1 AND j.status='queued' AND j.run_at<=now() AND (p.id IS NULL OR NOT p.paused OR j.payload ? 'inflight' OR NOT j.type = ANY($3))
        AND NOT (j.payload ? 'spare' AND EXISTS (SELECT 1 FROM jobs f WHERE f.project_id=j.project_id AND f.type='cover' AND f.status IN ('queued','running') AND f.run_at<=now()))
-       ORDER BY coalesce(p.priority,0) DESC, j.type='separate' AND NOT EXISTS (SELECT 1 FROM covers v WHERE v.project_id=j.project_id AND v.status='fitting'), j.type='words' OR j.payload ? 'spare', coalesce(p.position,0), j.run_at LIMIT 1 FOR UPDATE OF j SKIP LOCKED) RETURNING *`, [lane, worker, NEEDED])) ?? null;
+       ORDER BY coalesce(p.priority,0) DESC, j.type='separate' AND NOT j.payload ? 'for' AND NOT EXISTS (SELECT 1 FROM covers v WHERE v.project_id=j.project_id AND v.status='fitting'), j.type='words' OR j.payload ?| array['spare','for'], coalesce(p.position,0), j.run_at LIMIT 1 FOR UPDATE OF j SKIP LOCKED) RETURNING *`, [lane, worker, NEEDED])) ?? null;
 }
 /** False means the lease was lost or the job was cancelled: stop working on it. */
 export async function heartbeat(id: string, worker: string) {

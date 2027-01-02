@@ -20,17 +20,19 @@ import { decode, encode, probe } from './media.ts';
 export interface Laid { file: string; late: number }
 export interface Listening { models: { split: string; listen: string; letters: string; /** The first file of the model that writes. The others lie beside it. */ write?: string }; threads: number }
 export interface Sorting { task: 'sort'; files: { name: string; file: string }[]; versions: { no: number; file: string }[]; only?: number }
+/** Does `made` follow the recording, `song`? */
+export interface Following { task: 'follow'; song: string; made: string }
 export interface Splitting { task: 'split'; song: string; dir: string; /** Words came with it, so somebody most likely sings them. */ words?: boolean }
 export interface Laying { task: 'stems'; music: Laid; voice?: Laid; song?: string; dir: string }
 export interface Timing { task: 'time'; voice: string; /** Set if `voice` is the whole song: its music alone, in step with it. */ music?: string; /** Set if `voice` sings in the recording, `song`, and the words are for a version without a singer, `made`. */ along?: { song: string; made: string }; lyrics: string; duration: number }
 export interface Separating { task: 'separate'; song: string; dir: string }
 export interface Remaking { task: 'remake'; /** Music that was made again from `song`. */ made: string; song: string; /** The two halves of the song. */ music: string; voice: string; dir: string }
 export interface Dictating { task: 'dictate'; /** The singer alone. */ voice: string }
-export type VoiceJob = Sorting | (Listening & (Splitting | Laying | Timing | Separating | Remaking | Dictating));
+export type VoiceJob = Sorting | Following | (Listening & (Splitting | Laying | Timing | Separating | Remaking | Dictating));
 
 process.once('message', async (j: VoiceJob) => {
   const tell = (p: number) => process.send?.({ progress: p });
-  try { if (j.task !== 'sort') setPriority(10); process.send?.({ done: await (j.task === 'sort' ? sort(j) : j.task === 'split' ? apart(j, tell) : j.task === 'stems' ? lay(j, tell) : j.task === 'separate' ? separate(j, tell) : j.task === 'remake' ? remake(j, tell) : j.task === 'dictate' ? dictated(j, tell) : time(j, tell)) }, () => process.exit(0)); } catch (e) { process.send?.({ error: (e as Error).message }, () => process.exit(1)); }
+  try { if (j.task !== 'sort') setPriority(10); process.send?.({ done: await (j.task === 'sort' ? sort(j) : j.task === 'follow' ? wayTo(j).then(Boolean) : j.task === 'split' ? apart(j, tell) : j.task === 'stems' ? lay(j, tell) : j.task === 'separate' ? separate(j, tell) : j.task === 'remake' ? remake(j, tell) : j.task === 'dictate' ? dictated(j, tell) : time(j, tell)) }, () => process.exit(0)); } catch (e) { process.send?.({ error: (e as Error).message }, () => process.exit(1)); }
 });
 const open = (file: string, threads: number) => InferenceSession.create(file, { intraOpNumThreads: threads, interOpNumThreads: 1, executionMode: 'sequential', enableCpuMemArena: false, enableMemPattern: false }); // without these two it keeps several gigabytes
 /** Runs a model and hands out a copy of its answer, so that the memory of the answer itself can go at once. */
@@ -106,8 +108,10 @@ async function dictated(j: Listening & Dictating, tell: (p: number) => void) {
 /** Somebody who fits their own music less than this does not sing notes that could be compared. */
 const ON_NOTES = 0.1;
 const sort = (j: Sorting) => { const as = ({ file, ...x }: { file: string }) => ({ ...x, sound: () => mono(file, COMPARE_RATE) }); return sortFiles(j.files.map(as) as any, j.versions.map(as) as any, j.only); };
+/** Where the new music plays what the recording plays. Null if it does not follow it. */
+const wayTo = async (x: { song: string; made: string }) => wayOf(await mono(x.song, WAY_RATE), await mono(x.made, WAY_RATE));
 async function time(j: Listening & Timing, tell: (p: number) => void) {
   let x: Float32Array = await mono(j.voice); if (j.music) x = singerOf(x, await mono(j.music), 0, LISTEN_RATE);
-  if (j.along) { const way = wayOf(await mono(j.along.song, WAY_RATE), await mono(j.along.made, WAY_RATE)); if (!way) return null; [x] = carried([x], LISTEN_RATE, stretchesOf(x, LISTEN_RATE, way, j.duration).keep, Math.round(j.duration * LISTEN_RATE)); }
+  if (j.along) { const way = await wayTo(j.along); if (!way) return null; [x] = carried([x], LISTEN_RATE, stretchesOf(x, LISTEN_RATE, way, j.duration).keep, Math.round(j.duration * LISTEN_RATE)); }
   const r = timeOnVoice(await listen(x, await recognizer(j), readLyrics(j.lyrics).lines.map((l) => l.text), { onProgress: tell }), j.lyrics, j.duration); return j.along ? { ...r, method: r.method.replace('the singer of this version', 'the singer of your recording, moved into step with this version') } : r;
 }

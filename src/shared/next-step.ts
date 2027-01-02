@@ -25,12 +25,15 @@ export interface Snapshot {
   words?: { why: string | null };
   /** The words are those that the studio wrote down. */
   heard?: boolean;
+  /** Nobody sings in the version in use, so its words could only be timed by an estimate. The singer of the recording can be taken out for them, and has not been yet. */
+  takeOut?: boolean;
 }
 export interface Step { status: Status; enqueue?: string; note?: string; approve?: boolean }
 const RUNNING: Record<string, Status> = { identify: 'researching', fetch_source: 'researching', analyze: 'analyzing', detail: 'analyzing', arrange: 'analyzing', fit: 'generating', cover: 'generating', split: 'generating', sync: 'synchronizing', render: 'rendering' };
 
 export function nextStep(s: Snapshot): Step {
   const write = s.wantsVideo && !s.lyrics && s.words && !s.words.why && { enqueue: 'words' }; // beside whatever the song waits for, so that the words are there when it needs them
+  const take = s.wantsVideo && s.lyrics && s.takeOut && !(s.synced && s.syncCurrent) && { enqueue: 'separate' }; // the same for the singer on whom they are timed, if somebody gave them
   if (s.cancelled) return { status: 'cancelled' };
   if (s.paused) return { status: 'paused' };
   if (s.liveJob) return { status: RUNNING[s.liveJob] ?? 'waiting' };
@@ -54,11 +57,11 @@ export function nextStep(s: Snapshot): Step {
   if (!s.cover.approved) {
     if (s.comparing) return { status: 'generating', note: 'One version is ready. When the rest has been compared with your recording, the closest one is used.', ...write };
     if (s.auto && s.cover.qc !== 'fail') return { status: 'generating', approve: true };
-    return { status: 'awaiting_review', note: s.cover.qc === 'fail' ? 'Quality checks found a problem. Listen before you decide.' : 'Listen to the whole track, then approve it or try again.', ...write };
+    return { status: 'awaiting_review', note: s.cover.qc === 'fail' ? 'Quality checks found a problem. Listen before you decide.' : 'Listen to the whole track, then approve it or try again.', ...(write || take) };
   }
   if (!s.wantsVideo) return { status: 'completed' };
   if (!s.lyrics) return write ? { status: 'synchronizing', note: 'The studio is writing down the words that it hears. You read them next.', ...write } : { status: 'awaiting_lyrics', note: `${s.words?.why ? `${s.words.why} ` : ''}Paste or upload lyrics you are allowed to use.` };
-  if (!s.synced || !s.syncCurrent) return { status: 'synchronizing', enqueue: 'sync' }; // before they are checked, so that they can be read while the song plays
+  if (!s.synced || !s.syncCurrent) return take ? { status: 'synchronizing', note: 'The words are timed on the singer of your recording, who is taken out of it first.', ...take } : { status: 'synchronizing', enqueue: 'sync' }; // before they are checked, so that they can be read while the song plays
   if (!s.lyricsReviewed) return { status: 'awaiting_lyrics', note: s.heard ? 'The studio wrote the words down from the singing. Read them while it plays, correct what it misheard, then confirm that they are right.' : 'The words came with the song. Read them while it plays, then confirm that they are right.' };
   if (s.render === 'done') return { status: 'completed' };
   if (s.render === 'failed') return { status: 'failed', note: 'The video could not be rendered.' };

@@ -41,6 +41,8 @@ export const layStems = (x: Omit<Laying, 'task' | 'dir'>, dir: string, o: Option
 export const timeOnSinger = (voice: string, lyrics: string, duration: number, { music, ...o }: Options & { music?: string }) => listening<ReturnType<typeof timeOnVoice>>({ task: 'time', voice, music, lyrics, duration }, o);
 /** The same for a version without a singer: the one of the recording, `song`, is moved into step with it, `made`. Null if that version does not follow the recording. */
 export const timeAlong = (voice: string, along: { song: string; made: string }, lyrics: string, duration: number, o: Options) => listening<ReturnType<typeof timeOnVoice> | null>({ task: 'time', voice, along, lyrics, duration }, o);
+/** Whether a version follows the recording, so that `timeAlong` can time words for it. */
+export const follows = (song: string, made: string, o: Options) => work<boolean>({ task: 'follow', song, made }, o);
 /** Writes down what a singer sings, line by line. Null means that no words can be made out. */
 export const writeDown = (voice: string, o: Options) => listening<string | null>({ task: 'dictate', voice }, o);
 /** Tells what files that came together are, and which version they belong to. It compares whole songs, so it has a process of its own: the web server goes on answering. */
