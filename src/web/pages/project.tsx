@@ -21,7 +21,7 @@ import { PostList } from './deliver.tsx';
 
 type Tab = 'source' | 'arrangement' | 'instrumental' | 'lyrics' | 'video' | 'deliver';
 const TABS: [Tab, string][] = [['source', 'Source'], ['arrangement', 'Arrangement'], ['instrumental', 'Cover'], ['lyrics', 'Lyrics and timing'], ['video', 'Video'], ['deliver', 'Deliver']];
-const HOME: Record<Status, Tab> = { waiting: 'source', researching: 'source', awaiting_confirmation: 'source', awaiting_source: 'source', analyzing: 'source', awaiting_arrangement: 'arrangement', awaiting_cover: 'arrangement', generating: 'arrangement', awaiting_review: 'instrumental', awaiting_lyrics: 'lyrics', synchronizing: 'lyrics', ready_to_render: 'video', rendering: 'video', completed: 'deliver', failed: 'source', paused: 'source', cancelled: 'source' };
+const HOME: Record<Status, Tab> = { waiting: 'source', researching: 'source', awaiting_confirmation: 'source', awaiting_source: 'source', analyzing: 'source', awaiting_arrangement: 'arrangement', awaiting_cover: 'arrangement', awaiting_instrumental: 'instrumental', generating: 'arrangement', awaiting_review: 'instrumental', awaiting_lyrics: 'lyrics', synchronizing: 'lyrics', ready_to_render: 'video', rendering: 'video', completed: 'deliver', failed: 'source', paused: 'source', cancelled: 'source' };
 
 /** Every song gets its own page: without the key, what was open or typed for one song would stay on screen for the next. */
 export function Project() { const { id } = useParams(); return <SongPage key={id} id={id!} />; }

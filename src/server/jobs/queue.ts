@@ -2,10 +2,10 @@ import { one, q, tx, type Row, type Tx, pool } from '../db.ts';
 import { emit } from '../util.ts';
 
 /** io = mostly waiting on other services; cpu = analysis and rendering; voice = taking out a singer, which takes minutes and must not hold up the rest. Nobody waits for `research` and `clean`, so the pages do not show them. */
-export const LANES: Record<string, 'io' | 'cpu' | 'voice'> = { identify: 'io', research: 'io', fetch_source: 'io', analyze: 'cpu', arrange: 'io', cover: 'io', split: 'voice', sync: 'cpu', render: 'cpu', preview: 'cpu', detail: 'io', describe: 'io', vocal_check: 'io', cloud: 'io', publish: 'io', clean: 'io' };
+export const LANES: Record<string, 'io' | 'cpu' | 'voice'> = { identify: 'io', research: 'io', fetch_source: 'io', analyze: 'cpu', arrange: 'io', cover: 'io', split: 'voice', separate: 'voice', fit: 'voice', sync: 'cpu', render: 'cpu', preview: 'cpu', detail: 'io', describe: 'io', vocal_check: 'io', cloud: 'io', publish: 'io', clean: 'io' };
 /** Jobs on the main production line. The others run beside it and never hold it up. */
-export const PIPELINE = ['identify', 'fetch_source', 'analyze', 'detail', 'arrange', 'cover', 'split', 'sync', 'render'];
-const ATTEMPTS: Record<string, number> = { identify: 5, research: 5, split: 2, render: 3, cloud: 6, publish: 3, clean: 11 };
+export const PIPELINE = ['identify', 'fetch_source', 'analyze', 'detail', 'arrange', 'separate', 'fit', 'cover', 'split', 'sync', 'render'];
+const ATTEMPTS: Record<string, number> = { identify: 5, research: 5, split: 2, separate: 2, fit: 2, render: 3, cloud: 6, publish: 3, clean: 11 };
 export const LEASE = 60;
 
 /** Returns null when the same work is already queued or running. */
@@ -15,8 +15,12 @@ export async function enqueue(j: { type: string; userId: string; projectId?: str
      ON CONFLICT (dedupe_key) WHERE status IN ('queued','running') DO NOTHING RETURNING *`,
     [j.type, LANES[j.type], j.userId, j.projectId ?? null, JSON.stringify(j.payload ?? {}), j.dedupe ?? `${j.type}:${j.projectId}`, ATTEMPTS[j.type] ?? 4], t)) ?? null;
 }
-/** The singer of one version is taken out. `spare`: another version is in use, so this one waits until every song has its first, and until the other one has been fetched. */
-export const enqueueSplit = (p: Row, coverId: string, spare: boolean, t?: Tx) => enqueue({ type: 'split', userId: p.user_id, projectId: p.id, payload: { coverId, inflight: true, ...(spare ? { spare } : {}) }, dedupe: `split:${coverId}` }, t);
+/** Work on the sound of one version. `spare`: another version is in use, so this one waits until every song has its first, and until the other one has been fetched. */
+const onVersion = (type: 'split' | 'fit') => (p: Row, coverId: string, spare: boolean, t?: Tx) => enqueue({ type, userId: p.user_id, projectId: p.id, payload: { coverId, inflight: true, ...(spare ? { spare } : {}) }, dedupe: `${type}:${coverId}` }, t);
+/** The singer of a version is taken out. */
+export const enqueueSplit = onVersion('split');
+/** Music that was made again is laid under the original singer. */
+export const enqueueFit = onVersion('fit');
 export async function claim(lane: string, worker: string): Promise<Row | null> {
   return (await one(
     `UPDATE jobs SET status='running', attempts=attempts+1, locked_by=$2, locked_until=now()+interval '${LEASE} seconds', started_at=coalesce(started_at,now())

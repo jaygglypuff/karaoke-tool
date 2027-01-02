@@ -25,5 +25,6 @@ export const SongEdit = z.object({
   writers: fact(300), about: fact(1000), links: z.array(z.url({ protocol: /^https?$/ }).max(500)).max(10),
 }).partial();
 export const SettingsSchema = z.object({
+  /** How the music is made. arrange: a cover with a written style. reproduce: the recording's own music through ACE Music's Cover, without any text, and its own singer on top. */ workflow: z.enum(['arrange', 'reproduce']),
   preference: z.string().max(300), instruction: z.string().max(500), melodyRole: z.enum(['guide', 'lead', 'space']), referenceMode: z.enum(['score', 'audio']), lossless: z.enum(['flac', 'wav']).nullable(), wantsVideo: z.boolean(), detailed: z.boolean(), outputFolder: z.string().max(300),
 }).partial();

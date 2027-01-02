@@ -15,9 +15,13 @@ export interface Snapshot {
   wantsVideo: boolean; lyrics: boolean; lyricsReviewed: boolean; synced: boolean; syncCurrent: boolean;
   render: 'none' | 'active' | 'done' | 'failed';
   liveJob: string | null; failedJob: { type: string; error: string } | null;
+  /** The song is re-produced: no arrangement is written for it. Somebody takes its own music to ACE Music, and its own singer goes on top of what comes back. */
+  reproduce?: boolean;
+  /** Its recording has been split into music and singer. */
+  parts?: boolean;
 }
 export interface Step { status: Status; enqueue?: string; note?: string; approve?: boolean }
-const RUNNING: Record<string, Status> = { identify: 'researching', fetch_source: 'researching', analyze: 'analyzing', detail: 'analyzing', arrange: 'analyzing', cover: 'generating', split: 'generating', sync: 'synchronizing', render: 'rendering' };
+const RUNNING: Record<string, Status> = { identify: 'researching', fetch_source: 'researching', analyze: 'analyzing', detail: 'analyzing', arrange: 'analyzing', separate: 'analyzing', fit: 'generating', cover: 'generating', split: 'generating', sync: 'synchronizing', render: 'rendering' };
 
 export function nextStep(s: Snapshot): Step {
   if (s.cancelled) return { status: 'cancelled' };
@@ -32,7 +36,9 @@ export function nextStep(s: Snapshot): Step {
   if (!s.rights) return { status: 'awaiting_source', note: 'Confirm your rights to this recording and composition.' };
   if (!s.analyzed) return { status: 'analyzing', enqueue: 'analyze' };
   if (s.detailWanted && s.api) return { status: 'analyzing', enqueue: 'detail' };
-  if (!s.prompt) return { status: 'analyzing', enqueue: 'arrange' };
+  if (s.reproduce && (!s.cover || s.cover.status === 'failed')) return s.parts ? { status: 'awaiting_instrumental', note: s.problem ?? 'Ready for ACE Music.' } : { status: 'analyzing', enqueue: 'separate' };
+  if (s.cover?.status === 'fitting') return { status: 'generating', enqueue: 'fit' };
+  if (!s.prompt && !s.reproduce) return { status: 'analyzing', enqueue: 'arrange' };
   if (!s.api && (!s.cover || s.cover.status === 'failed')) return s.making ? { status: 'generating', note: 'Claude is making this cover with ACE Music.' } : { status: 'awaiting_cover', note: s.problem ?? 'Ready for Claude to make the cover.' };
   if (!s.cover) return s.auto ? { status: 'generating', enqueue: 'cover' } : { status: 'awaiting_arrangement', note: 'Read the arrangement, change what you like, then generate.' };
   if (s.cover.status === 'queued') return { status: 'generating', enqueue: 'cover' };
