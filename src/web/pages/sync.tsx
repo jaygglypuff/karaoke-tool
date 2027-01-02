@@ -3,14 +3,14 @@ import { Link2, Plus, Scissors, Trash2, Undo2, ZoomIn, ZoomOut } from 'lucide-re
 import { addLine, addMarker, BREAKS, mergeLines, retime, round, splitLine, tapLine, timingProblems } from '../../shared/lyrics.ts';
 import type { Line } from '../../shared/types.ts';
 import { ApiError, clock, clockMs, fileUrl, put, refresh, toast, useAct, post, drafts, useDraft } from '../api.ts';
-import { PlayButton, useAudio, Controls, Waveform } from '../audio.tsx';
+import { PlayButton, soundOf, useAudio, Controls, Waveform } from '../audio.tsx';
 import { Button, Confirm, Note, Segmented, usePhone } from '../ui.tsx';
 import { Stage } from '../stage.tsx';
 import type { Show } from '../../shared/karaoke.ts';
 import { useTimer, WordTimer } from './timer.tsx';
 
 export function SyncEditor({ p, cover, peaks, show }: { p: any; cover: any; peaks?: number[]; show: Show }) {
-  const phone = usePhone(), timer = useTimer(), /** Somebody sings here, and only the word timer is missing to time the words on them. */ could = !!timer && !timer.ready && !!(cover.sung_asset_id || cover.voice_asset_id) && !/^(Edited|Timed on the singer)/.test(p.sync.method), a = useAudio(fileUrl(cover.mp3_asset_id)), D = cover.duration_sec as number, kept = drafts.get(`timing:${cover.id}`) as { lines: Line[]; base: number } | undefined, mine = kept?.base === p.sync.version ? kept : null, [lines, setLines] = useState<Line[]>(mine?.lines ?? p.sync.lines), [base, setBase] = useState<number>(p.sync.version), [undo, setUndo] = useState<Line[][]>([]), [dirty, setDirty] = useState(!!mine), [sel, setSel] = useState<string | null>(p.sync.lines[0]?.id ?? null), [pps, setPps] = useState(40), [tap, setTap] = useState(false), [adding, setAdding] = useState(false), /** Just added, and still to be given its words. */ [fresh, setFresh] = useState<string | null>(null), [saving, setSaving] = useState(false), [stale, setStale] = useState(false);
+  const phone = usePhone(), timer = useTimer(), /** Somebody sings here, and only the word timer is missing to time the words on them. */ could = !!timer && !timer.ready && !!(cover.sung_asset_id || cover.voice_asset_id) && !/^(Edited|Timed on the singer)/.test(p.sync.method), a = useAudio(fileUrl(soundOf(cover))), D = cover.duration_sec as number, kept = drafts.get(`timing:${cover.id}`) as { lines: Line[]; base: number } | undefined, mine = kept?.base === p.sync.version ? kept : null, [lines, setLines] = useState<Line[]>(mine?.lines ?? p.sync.lines), [base, setBase] = useState<number>(p.sync.version), [undo, setUndo] = useState<Line[][]>([]), [dirty, setDirty] = useState(!!mine), [sel, setSel] = useState<string | null>(p.sync.lines[0]?.id ?? null), [pps, setPps] = useState(40), [tap, setTap] = useState(false), [adding, setAdding] = useState(false), /** Just added, and still to be given its words. */ [fresh, setFresh] = useState<string | null>(null), [saving, setSaving] = useState(false), [stale, setStale] = useState(false);
   // Another device saved: take it if nothing is unsaved here, otherwise say so.
   useEffect(() => { if (p.sync.version === base) return; if (dirty) setStale(true); else { setLines(p.sync.lines); setBase(p.sync.version); } }, [p.sync.version]); // eslint-disable-line
   useDraft(`timing:${cover.id}`, useMemo(() => (dirty ? { lines, base } : undefined), [dirty, lines, base]));

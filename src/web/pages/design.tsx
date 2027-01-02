@@ -3,7 +3,7 @@ import { Upload } from 'lucide-react';
 import { FONTS, TEMPLATES, timeline, withPatch, type Design } from '../../shared/design.ts';
 import { firstSung, type Show } from '../../shared/karaoke.ts';
 import { ApiError, bytes, clock, del, filePath, fileUrl, noun, patch, post, put, refresh, toast, upload, useAct, useApi } from '../api.ts';
-import { PlayButton, useAudio } from '../audio.tsx';
+import { PlayButton, soundOf, useAudio } from '../audio.tsx';
 import { Loading } from '../page.tsx';
 import { Bar, Button, Dialog, Drop, Field, LinkButton, Note, Save, Segmented, Select, Slider, Text, Toggle } from '../ui.tsx';
 import { momentOf, Sample, Stage, unfaded, type Look } from '../stage.tsx';
@@ -38,7 +38,7 @@ export function DesignControls({ d, set, song, onLook }: { d: Design; set: (x: D
 export function TemplateStrip({ d, set }: { d: Design; set: (x: Design) => void }) { const mine = useApi('/api/templates').data?.mine; if (!mine) return <div className="tstrip"><Loading /></div>; const use = (t: Design, own: boolean) => set({ ...structuredClone(t), aspect: d.aspect, resolution: d.resolution, fps: d.fps, brand: d.brand, ...(own ? { intro: { ...t.intro, title: d.intro.title, subtitle: d.intro.subtitle, small: d.intro.small } } : { intro: d.intro, outro: d.outro, parts: d.parts }) }); return <div className="tstrip">{[...mine.map((m: any) => ({ id: m.id, name: m.name, doc: m.doc })), ...TEMPLATES].map((t: any) => <button type="button" key={t.id} className={d.template === t.doc.template && !mine.some((m: any) => m.id === t.id) ? 'on' : ''} onClick={() => use(t.doc, mine.some((m: any) => m.id === t.id))}><Sample design={{ ...t.doc, aspect: '16:9' }} still /><span>{t.name}</span></button>)}</div>; }
 
 export function VideoDesigner({ p, cover, show }: { p: any; cover: any; show: Show }) {
-  const [d, setD] = useState<Design>(p.design.doc), [state, setState] = useState<'saved' | 'dirty' | 'conflict'>('saved'), a = useAudio(fileUrl(cover.mp3_asset_id)), [name, setName] = useState<string | null>(null), [look, setLook] = useState<Look>(null), job = p.jobs.find((j: any) => ['render', 'preview'].includes(j.type) && ['queued', 'running'].includes(j.status)), busy = !!job;
+  const [d, setD] = useState<Design>(p.design.doc), [state, setState] = useState<'saved' | 'dirty' | 'conflict'>('saved'), a = useAudio(fileUrl(soundOf(cover))), [name, setName] = useState<string | null>(null), [look, setLook] = useState<Look>(null), job = p.jobs.find((j: any) => ['render', 'preview'].includes(j.type) && ['queued', 'running'].includes(j.status)), busy = !!job;
   const at = useRef({ d, saved: d, version: p.design.version as number, line: Promise.resolve(true) }); at.current.d = d;
   const take = () => { Object.assign(at.current, { saved: p.design.doc, version: p.design.version }); setD(p.design.doc); setState('saved'); };
   useEffect(() => { if (p.design.version > at.current.version && state === 'saved') take(); }, [p.design.version]); // eslint-disable-line

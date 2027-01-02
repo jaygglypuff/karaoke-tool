@@ -29,7 +29,7 @@ const settled = (id: string, no: number, status = 'ready') => until(`version ${n
 describe('a song that is re-produced', () => {
   let id: string;
   test('is split right away, and waits with its own music ready to be taken to ACE Music', async () => {
-    id = await song('River Song'); const p = await c.project(id); expect(p).toMatchObject({ status_note: 'Ready for ACE Music.', prompts: [], covers: [] }); expect(await named(p.parts.music.id)).toContain('Test Artist - River Song - Original Instrumental.flac'); expect(await named(p.parts.voice.id)).toContain('Test Artist - River Song - Original Vocals.flac');
+    id = await song('River Song'); const p = await c.project(id); expect(p).toMatchObject({ status_note: 'Your recording is split. Take its instrumental to ACE Music: the steps are on the Cover tab.', prompts: [], covers: [] }); expect(await named(p.parts.music.id)).toContain('Test Artist - River Song - Original Instrumental.flac'); expect(await named(p.parts.voice.id)).toContain('Test Artist - River Song - Original Vocals.flac');
     const a = pcm(wav(A.song)), m = pcm(await file(p.parts.music.id)), v = pcm(await file(p.parts.voice.id)); expect([m.length, v.length]).toEqual([a.length, a.length]); expect(voiceIn(a)).toBeGreaterThan(-16); expect(voiceIn(m)).toBeLessThan(-40); expect(voiceIn(v)).toBeGreaterThan(-16);
     for (const x of [p.parts.music, p.parts.voice]) expect(p.analyses[x.id].peaks.length).toBeGreaterThan(100); expect((await c.get('/api/notifications')).items.map((x: any) => x.title)).toContain('Instrumental ready for ACE Music · Test Artist - River Song');
   });

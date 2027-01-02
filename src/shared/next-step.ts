@@ -36,7 +36,7 @@ export function nextStep(s: Snapshot): Step {
   if (!s.rights) return { status: 'awaiting_source', note: 'Confirm your rights to this recording and composition.' };
   if (!s.analyzed) return { status: 'analyzing', enqueue: 'analyze' };
   if (s.detailWanted && s.api) return { status: 'analyzing', enqueue: 'detail' };
-  if (s.reproduce && (!s.cover || s.cover.status === 'failed')) return s.parts ? { status: 'awaiting_instrumental', note: s.problem ?? 'Ready for ACE Music.' } : { status: 'analyzing', enqueue: 'separate' };
+  if (s.reproduce && (!s.cover || s.cover.status === 'failed')) return s.parts ? { status: 'awaiting_instrumental', note: s.problem ?? 'Your recording is split. Take its instrumental to ACE Music: the steps are on the Cover tab.' } : { status: 'analyzing', enqueue: 'separate' };
   if (s.cover?.status === 'fitting') return { status: 'generating', enqueue: 'fit' };
   if (!s.prompt && !s.reproduce) return { status: 'analyzing', enqueue: 'arrange' };
   if (!s.api && (!s.cover || s.cover.status === 'failed')) return s.making ? { status: 'generating', note: 'Claude is making this cover with ACE Music.' } : { status: 'awaiting_cover', note: s.problem ?? 'Ready for Claude to make the cover.' };

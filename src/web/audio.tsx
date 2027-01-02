@@ -12,6 +12,8 @@ export function Waveform({ peaks, duration, time, onSeek, color = '#ffb454', hei
   const seek = (e: React.PointerEvent) => { const r = e.currentTarget.getBoundingClientRect(); onSeek?.(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * duration); };
   return <div className="wave" role="slider" tabIndex={0} aria-label="Position" aria-valuemin={0} aria-valuemax={Math.round(duration)} aria-valuenow={Math.round(time)} aria-valuetext={clock(time)} onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); seek(e); }} onPointerMove={(e) => e.buttons && seek(e)} onKeyDown={(e) => { if (e.key === 'ArrowRight') onSeek?.(Math.min(duration, time + 5)); if (e.key === 'ArrowLeft') onSeek?.(Math.max(0, time - 5)); }}><canvas ref={c} style={{ width: '100%', height }} />{sections?.map((s, i) => <span key={i} className="wave-mark" style={{ left: `${(s.start / duration) * 100}%` }}>{s.label}</span>)}</div>;
 }
+/** What the video of a version plays: a re-produced one keeps its original singer, every other is music only. */
+export const soundOf = (c: any): string => (c.mixed_asset_id ? c.sung_asset_id : c.mp3_asset_id);
 /** One audio element plus its state. `time` updates every frame while playing. */
 export function useAudio(src: string | null): { ref: RefObject<HTMLAudioElement | null>; el: React.ReactElement | null; time: number; playing: boolean; toggle: () => void; seek: (t: number) => void; rate: number; setRate: (r: number) => void; volume: number; setVolume: (v: number) => void; duration: number } {
   const ref = useRef<HTMLAudioElement>(null), [time, setTime] = useState(0), [playing, setPlaying] = useState(false), [rate, setR] = useState(1), [volume, setV] = useState(1), [duration, setD] = useState(0);
